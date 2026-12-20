@@ -624,15 +624,16 @@ class CameraViewModel(
     var lastReset = start
     var healthySince = start
     var resets = 0
-    val header = "Glasses Live Lab 1.9 · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
+    val header = "Glasses Live Stable 2.0 · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
         "Buffer ${settings.smoothingMs} ms · audio ${livePublisher.audioPath} (selected $requested) · SDK audio $appliedAudioInStream · preview ${settings.previewWhileLive}\n" +
         if (decode) "Target ${settings.videoBitrateKbps} kbps · adaptive ${settings.adaptiveBitrate}" else "Passthrough"
-    _uiState.update { it.copy(labReport = "", labFile = null, healthStatus = "Starting") }
+    _uiState.update { it.copy(reportSummary = "", reportSamples = emptyList(), reportBytes = 0L, labFile = null, healthStatus = "Starting") }
     monitoring = viewModelScope.launch {
       var file = withContext(Dispatchers.IO) {
         runCatching {
           oldFile?.delete()
-          java.io.File.createTempFile("lab-", ".txt", app.cacheDir).apply {
+          if (!settings.fullLog) return@runCatching null
+          java.io.File.createTempFile("stable-", ".txt", app.cacheDir).apply {
             writeText(header + "\nStarted UTC " + java.time.Instant.now() + "\n")
           }
         }.getOrNull()
@@ -698,12 +699,20 @@ class CameraViewModel(
         history.addFirst(sample)
         if (history.size > 60) history.removeLast()
         val summary = stats.summary()
+        // Publish a consistent file boundary and summary for exports during a live stream.
         val current = file
-        if (current != null && !withContext(Dispatchers.IO) {
-              runCatching { current.appendText("\n$sample\n") }.isSuccess
-            }) file = null
-        val report = "$header\n$summary\nLast 60 samples · newest first\n\n" + history.joinToString("\n\n")
-        _uiState.update { it.copy(healthStatus = indicator, labReport = report, labFile = file) }
+        val length = if (current == null) 0L else withContext(Dispatchers.IO) {
+          runCatching {
+            current.appendText("\n$sample\n")
+            current.length()
+          }.getOrDefault(0L)
+        }
+        if (length == 0L) file = null
+        val summaryText = "$header\n$summary" +
+            if (settings.fullLog && file == null) "\nFull log unavailable" else ""
+        val recent = history.toList()
+        _uiState.update { it.copy(healthStatus = indicator, reportSummary = summaryText,
+            reportSamples = recent, labFile = file, reportBytes = length) }
 
         // Never restart an intentionally paused camera or a camera that is already stopping.
         if (!ui.isStreaming || userStoppedStream || !ui.isSessionActive) {

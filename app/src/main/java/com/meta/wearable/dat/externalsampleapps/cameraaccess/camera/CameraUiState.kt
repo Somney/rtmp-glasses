@@ -60,7 +60,9 @@ data class CameraUiState(
     // What the glasses are actually sending, e.g. "504×896 · 24 fps · 1.8 Mbps".
     val inputStats: String = "",
     val healthStatus: String = "",
-    val labReport: String = "",
+    val reportSummary: String = "",
+    val reportSamples: List<String> = emptyList(),
+    val reportBytes: Long = 0L,
     val labFile: java.io.File? = null,
     val glassesBattery: Int? = null,
     val glassesThermal: String = "n/a",

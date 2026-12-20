@@ -43,10 +43,10 @@ data class LiveSettings(
     /** Glasses frame rate. The SDK accepts 2, 7, 15, 24 or 30. */
     val fps: Int = 30,
     /** Compatible mode only: H.264 bitrate. */
-    val videoBitrateKbps: Int = 8000,
+    val videoBitrateKbps: Int = 4000,
     val audioSource: LiveAudioSource = LiveAudioSource.NONE,
     /** Smoothing buffer that evens out bursty frames from the glasses. 0 = off. */
-    val smoothingMs: Int = 500,
+    val smoothingMs: Int = 250,
     /** Compatible mode only: lower the bitrate automatically on a congested network. */
     val adaptiveBitrate: Boolean = false,
     /** Reconnect automatically if the server connection drops. */
@@ -56,6 +56,7 @@ data class LiveSettings(
      * then decodes the glasses video once instead of twice), which keeps long streams steadier.
      */
     val previewWhileLive: Boolean = false,
+    val fullLog: Boolean = false,
 ) {
   companion object {
     val FPS_OPTIONS = listOf(15, 24, 30)
@@ -105,6 +106,7 @@ class LiveSettingsStore(context: Context) {
             } ?: d.smoothingMs,
         adaptiveBitrate = prefs.getBoolean("adaptive", d.adaptiveBitrate),
         autoReconnect = prefs.getBoolean("reconnect", d.autoReconnect),
+        fullLog = prefs.getBoolean("fullLog", d.fullLog),
         previewWhileLive = prefs.getBoolean("previewWhileLive", d.previewWhileLive),
     )
   }
@@ -121,6 +123,7 @@ class LiveSettingsStore(context: Context) {
         .putInt("smoothing", settings.smoothingMs)
         .putBoolean("adaptive", settings.adaptiveBitrate)
         .putBoolean("reconnect", settings.autoReconnect)
+        .putBoolean("fullLog", settings.fullLog)
         .putBoolean("previewWhileLive", settings.previewWhileLive)
         .apply()
   }

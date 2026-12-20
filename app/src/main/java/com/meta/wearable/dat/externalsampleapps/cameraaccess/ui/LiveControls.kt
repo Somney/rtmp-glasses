@@ -150,6 +150,7 @@ fun LiveSettingsDialog(
   var fps by remember { mutableStateOf(initial.fps) }
   var bitrate by remember { mutableStateOf(initial.videoBitrateKbps) }
   var audio by remember { mutableStateOf(initial.audioSource) }
+  var fullLog by remember { mutableStateOf(initial.fullLog) }
   var reconnect by remember { mutableStateOf(initial.autoReconnect) }
   val urlValid = url.isBlank() || LiveSettings.isSupportedUrl(url)
   val modeMismatch =
@@ -242,8 +243,8 @@ fun LiveSettingsDialog(
           }
 
           Text(when (audio) {
-            LiveAudioSource.NONE -> "Best video in Lab tests. No microphone audio."
-            LiveAudioSource.PHONE -> "Best tested option with sound. Keep the phone mic uncovered."
+            LiveAudioSource.NONE -> "Video only. Use this with a separate OBS microphone."
+            LiveAudioSource.PHONE -> "Keep the phone microphone uncovered."
             LiveAudioSource.GLASSES_STREAM -> "Synced audio may reduce picture detail and add delay."
             LiveAudioSource.GLASSES -> "Bluetooth call mode may cause severe lag and broken audio."
           }, color = if (audio == LiveAudioSource.GLASSES || audio == LiveAudioSource.GLASSES_STREAM)
@@ -263,6 +264,11 @@ fun LiveSettingsDialog(
                 modifier = Modifier.weight(1f),
             )
             Switch(checked = previewWhileLive, onCheckedChange = { previewWhileLive = it })
+          }
+
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Log full session for export (off keeps the last minute in memory)", modifier = Modifier.weight(1f))
+            Switch(checked = fullLog, onCheckedChange = { fullLog = it })
           }
 
           Row(verticalAlignment = Alignment.CenterVertically) {
@@ -286,6 +292,7 @@ fun LiveSettingsDialog(
                       smoothingMs = smoothing,
                       adaptiveBitrate = adaptive,
                       previewWhileLive = previewWhileLive,
+                      fullLog = fullLog,
                       autoReconnect = reconnect,
                   ),
               )

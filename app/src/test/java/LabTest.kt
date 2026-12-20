@@ -155,4 +155,13 @@ class LabTest {
     h.reset(300)
     check(h.lastPcm == 0L && h.rejectedPcmBytes.get() == 0L)
   }
+
+  @Test fun stableDefaultsMatchTestedVideoOnlyProfile() {
+    val s = LiveSettings()
+    check(s.quality == LiveQuality.HIGH && s.fps == 30 && s.mode == LiveMode.COMPATIBLE)
+    check(s.videoBitrateKbps == 4000 && s.smoothingMs == 250)
+    check(s.audioSource == LiveAudioSource.NONE && s.autoReconnect)
+    check(!s.previewWhileLive && !s.fullLog && !s.adaptiveBitrate)
+    check(s.url.isBlank())
+  }
 }

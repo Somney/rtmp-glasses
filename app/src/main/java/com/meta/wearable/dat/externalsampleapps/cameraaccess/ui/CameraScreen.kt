@@ -471,8 +471,17 @@ private fun TopBar(
             val ok = withContext(Dispatchers.IO) {
               runCatching {
                 requireNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
-                  file.inputStream().use { it.copyTo(out) }
-                  val summary = ui.labReport.substringBefore("Last 60 samples")
+                  file.inputStream().use { input ->
+                    var left = ui.reportBytes
+                    val buffer = ByteArray(8192)
+                    while (left > 0) {
+                      val read = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                      check(read > 0)
+                      out.write(buffer, 0, read)
+                      left -= read
+                    }
+                  }
+                  val summary = ui.reportSummary
                   out.write(("\n" + summary).toByteArray())
                 }
               }.isSuccess
@@ -490,23 +499,27 @@ private fun TopBar(
               color = if (steady) Color(0xFFA5F2B2) else AppColor.Yellow, fontSize = 14.sp)
         }
         if (showReport) {
+          val report = remember(ui.reportSamples, ui.reportSummary) {
+            if (ui.reportSamples.isEmpty()) "" else
+              ui.reportSummary + "\nLast 60 samples · newest first\n\n" + ui.reportSamples.joinToString("\n\n")
+          }
           AlertDialog(
               onDismissRequest = { showReport = false },
               title = { Text("Stream diagnostics") },
               text = {
-                Text(ui.labReport.ifEmpty { "Go Live to start diagnostics. Copy the last minute or save the full session before starting another stream." }, modifier = Modifier.verticalScroll(rememberScrollState()), fontSize = 13.sp)
+                Text(report.ifEmpty { "Go Live to see stream health. To save more than the last minute, enable full session logging in settings before streaming." }, modifier = Modifier.verticalScroll(rememberScrollState()), fontSize = 13.sp)
               },
               confirmButton = {
-                TextButton(enabled = ui.labReport.isNotEmpty(), onClick = {
+                TextButton(enabled = report.isNotEmpty(), onClick = {
                   val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-                  clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Stream diagnostics", ui.labReport))
+                  clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Stream diagnostics", report))
                   showReport = false
                 }) { Text("Copy report") }
               },
               dismissButton = {
                 Column {
                   if (ui.labFile != null) TextButton(onClick = {
-                    save.launch("Glasses-Lab-${System.currentTimeMillis()}.txt")
+                    save.launch("Glasses-Live-${System.currentTimeMillis()}.txt")
                   }) { Text("Save full session") }
                   TextButton(onClick = { showReport = false }) { Text("Close") }
                 }
