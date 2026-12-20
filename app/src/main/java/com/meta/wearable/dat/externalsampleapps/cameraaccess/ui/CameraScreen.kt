@@ -50,6 +50,8 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -449,6 +451,33 @@ private fun TopBar(
           active = ui.liveState is com.meta.wearable.dat.externalsampleapps.cameraaccess.stream.LiveState.Live,
           present = ui.isLiveActive,
       )
+      if (ui.labReport.isNotEmpty()) {
+        var showReport by remember { mutableStateOf(false) }
+        val context = androidx.compose.ui.platform.LocalContext.current
+        Text(
+            if (ui.isLiveActive) "Stats › ${ui.healthStatus}" else "Last stream › Stats",
+            color = if (ui.isLiveActive && ui.healthStatus != "Monitoring") AppColor.Yellow else Color.White,
+            fontSize = 14.sp,
+            modifier = Modifier.clickable { showReport = true }.padding(vertical = 8.dp),
+        )
+        if (showReport) {
+          AlertDialog(
+              onDismissRequest = { showReport = false },
+              title = { Text("Stream diagnostics") },
+              text = {
+                Text(ui.labReport, modifier = Modifier.verticalScroll(rememberScrollState()), fontSize = 13.sp)
+              },
+              confirmButton = {
+                TextButton(onClick = {
+                  val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+                  clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Stream diagnostics", ui.labReport))
+                  showReport = false
+                }) { Text("Copy report") }
+              },
+              dismissButton = { TextButton(onClick = { showReport = false }) { Text("Close") } },
+          )
+        }
+      }
     }
 
     Spacer(modifier = Modifier.weight(1f))

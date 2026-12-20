@@ -24,9 +24,10 @@ import java.util.concurrent.locks.LockSupport
 
 class FramePacer(
     private val name: String,
+    private val onGap: (Boolean) -> Unit = {},
     private val sink: (data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) -> Unit,
 ) {
-  private class Item(val data: ByteArray, val ptsUs: Long, val isConfig: Boolean)
+  private class Item(val data: ByteArray, val ptsUs: Long, val isConfig: Boolean, val epoch: Long)
 
   companion object {
     private const val TAG = "GlassesLive:Pacer"
@@ -49,10 +50,26 @@ class FramePacer(
   @Volatile var emittedFrames: Long = 0L
     private set
 
+  val depth: Int get() = queue.size
+  @Volatile var dropped = 0L
+    private set
+  @Volatile private var epoch = 0L
+  private var deliveredEpoch = 0L
+  @Volatile private var cameraEpoch = -1L
+
+  @Synchronized fun resetCamera() {
+    cameraEpoch = ++epoch
+    dropped += queue.size
+    queue.clear()
+    newestPtsUs = Long.MIN_VALUE
+    reanchor = true
+    thread?.let { LockSupport.unpark(it) }
+  }
+
   private val queue = LinkedBlockingQueue<Item>(CAPACITY)
   @Volatile private var newestPtsUs = Long.MIN_VALUE
   @Volatile private var running = false
-  private var thread: Thread? = null
+  @Volatile private var thread: Thread? = null
 
   // Schedule: frame with pts P is due at clock (P + offsetUs).
   private var offsetUs = 0L
@@ -64,6 +81,9 @@ class FramePacer(
   fun start() {
     if (running) return
     running = true
+    dropped = 0L
+    deliveredEpoch = epoch
+    reanchor = false
     anchored = false
     lastPtsUs = Long.MIN_VALUE
     newestPtsUs = Long.MIN_VALUE
@@ -72,8 +92,8 @@ class FramePacer(
     thread =
         Thread({ loop() }, "FramePacer-$name").apply {
           priority = Thread.MAX_PRIORITY
-          start()
         }
+    thread?.start()
   }
 
   fun stop() {
@@ -83,28 +103,31 @@ class FramePacer(
     queue.clear()
   }
 
-  fun offer(data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) {
+  @Synchronized fun offer(data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) {
     if (!running) return
     if (!isCodecConfig) newestPtsUs = presentationTimeUs
-    if (!queue.offer(Item(data, presentationTimeUs, isCodecConfig))) {
+    if (!queue.offer(Item(data, presentationTimeUs, isCodecConfig, epoch))) {
       // Far more than the buffer can hold: the consumer is stuck. Start fresh.
       Log.w(TAG, "Pacer overflow, dropping ${queue.size} frames")
+      dropped += queue.size
+      epoch++
       queue.clear()
       reanchor = true
-      queue.offer(Item(data, presentationTimeUs, isCodecConfig))
+      queue.offer(Item(data, presentationTimeUs, isCodecConfig, epoch))
     }
   }
 
   private fun nowUs(): Long = System.nanoTime() / 1000
 
   private fun loop() {
-    while (running) {
+    while (running && Thread.currentThread() === thread) {
       val item =
           try {
             queue.poll(200, TimeUnit.MILLISECONDS) ?: continue
           } catch (_: InterruptedException) {
             break
           }
+      if (item.epoch != epoch) continue
       val delay = delayUs
       if (delay <= 0L || item.isConfig) {
         emit(item)
@@ -150,7 +173,7 @@ class FramePacer(
       scheduleShiftUs = offsetUs - initialOffsetUs
 
       var wait = due - nowUs()
-      while (wait > 0 && running) {
+      while (wait > 0 && running && item.epoch == epoch && Thread.currentThread() === thread) {
         LockSupport.parkNanos(wait * 1000)
         wait = due - nowUs()
       }
@@ -161,6 +184,11 @@ class FramePacer(
 
   private fun emit(item: Item) {
     try {
+      if (item.epoch != epoch || Thread.currentThread() !== thread) return
+      if (deliveredEpoch != item.epoch) {
+        onGap(cameraEpoch > deliveredEpoch)
+        deliveredEpoch = item.epoch
+      }
       sink(item.data, item.ptsUs, item.isConfig)
       if (!item.isConfig) emittedFrames++
     } catch (e: Exception) {

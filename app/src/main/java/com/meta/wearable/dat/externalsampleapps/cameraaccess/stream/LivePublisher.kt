@@ -94,8 +94,13 @@ class LivePublisher(context: Context) {
   // Glasses audio carried in the camera stream (synced option).
   @Volatile private var streamAudioBuffer: BufferAudioSource? = null
   @Volatile private var streamAudioFrames = 0L
+  internal val health = StreamHealth()
+  val queueDepth get() = pacer.depth
+  val dropped get() = pacer.dropped
+  fun resetCamera() = pacer.resetCamera()
+  fun resetDecoder() = engine?.gap(false)
   private val pacer =
-      FramePacer("live") { data, pts, isConfig -> engine?.onFrame(data, pts, isConfig) }
+      FramePacer("live", { engine?.gap(it) }) { data, pts, isConfig -> engine?.onFrame(data, pts, isConfig) }
   private var autoReconnect = true
   private var wifiLock: WifiManager.WifiLock? = null
 
@@ -206,9 +211,9 @@ class LivePublisher(context: Context) {
         when (settings.mode) {
           LiveMode.PASSTHROUGH ->
               PassthroughEngine(
-                  connectChecker, audioSource, hasAudio, sampleRate, smoothed = delayUs > 0)
+                  health, connectChecker, audioSource, hasAudio, sampleRate, smoothed = delayUs > 0)
           LiveMode.COMPATIBLE ->
-              CompatibleEngine(appContext, connectChecker, audioSource, hasAudio, sampleRate)
+              CompatibleEngine(health, appContext, connectChecker, audioSource, hasAudio, sampleRate)
         }
     val error =
         try {
@@ -243,7 +248,13 @@ class LivePublisher(context: Context) {
 
     _state.value = LiveState.Connecting
     acquireWifiLock()
-    newEngine.setFpsCallback { fps -> _outputFps.value = fps }
+    health.reset(android.os.SystemClock.elapsedRealtime())
+    newEngine.setFpsCallback { fps ->
+      if (engine === newEngine) {
+        health.lastOutput = android.os.SystemClock.elapsedRealtime()
+        _outputFps.value = fps
+      }
+    }
     pacer.delayUs = delayUs
     engine = newEngine
     pacer.start()
@@ -270,6 +281,7 @@ class LivePublisher(context: Context) {
 
   /** Feed every compressed HEVC frame from the glasses here. No-op when not live. */
   fun onHevcFrame(data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) {
+    if (engine != null && !isCodecConfig) health.input(android.os.SystemClock.elapsedRealtime())
     if (engine != null) pacer.offer(data, presentationTimeUs, isCodecConfig)
   }
 
@@ -326,6 +338,7 @@ class LivePublisher(context: Context) {
 // MARK: - Engines
 
 private interface Engine {
+  fun gap(cameraChanged: Boolean)
   /** Returns an error message or null. */
   fun prepare(
       settings: LiveSettings,
@@ -353,6 +366,7 @@ private interface Engine {
 
 /** Forwards the glasses' H.265 untouched over Enhanced RTMP; audio is encoded to AAC. */
 private class PassthroughEngine(
+    private val health: StreamHealth,
     connectChecker: ConnectChecker,
     private val audioSource: AudioSource,
     private val hasAudio: Boolean,
@@ -477,7 +491,7 @@ private class PassthroughEngine(
         }
       }
       if (paramsSeen) maybeResendParams()
-      if (slices.isEmpty() || isCodecConfig) return
+      if (sentParams == null || slices.none { it.type in 0..31 }) return
 
       val isKeyframe = slices.any { it.type in HevcNals.IRAP_RANGE }
       if (waitingForKeyframe) {
@@ -505,12 +519,26 @@ private class PassthroughEngine(
       }
       if (ts <= lastTsUs) ts = lastTsUs + 1000
       lastTsUs = ts
+      health.picture(android.os.SystemClock.elapsedRealtime())
       countFrame(now)
 
       val payload = HevcNals.join(data, slices)
       val info = MediaCodec.BufferInfo()
       info.set(0, payload.size, ts, if (isKeyframe) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
       rtmp.sendVideo(ByteBuffer.wrap(payload), info)
+    }
+  }
+
+  override fun gap(cameraChanged: Boolean) {
+    synchronized(lock) {
+      waitingForKeyframe = true
+      basePtsUs = Long.MIN_VALUE
+      if (cameraChanged) {
+        vps = null
+        sps = null
+        pps = null
+        sentParams = null
+      }
     }
   }
 
@@ -574,6 +602,7 @@ private class PassthroughEngine(
 
 /** Decodes the glasses video and re-encodes it to H.264 with RootEncoder's GenericStream. */
 private class CompatibleEngine(
+    health: StreamHealth,
     context: Context,
     connectChecker: ConnectChecker,
     audioSource: AudioSource,
@@ -586,7 +615,8 @@ private class CompatibleEngine(
     private const val KEYFRAME_INTERVAL_S = 2
   }
 
-  private val videoSource = GlassesVideoSource()
+  private val videoSource = GlassesVideoSource(health)
+  override fun gap(cameraChanged: Boolean) = videoSource.gap(cameraChanged)
   private val stream = GenericStream(context, connectChecker, videoSource, audioSource)
   private var bitrateAdapter: QueueAwareBitrateAdapter? = null
 
@@ -760,7 +790,7 @@ private class DelayedAudioSource(
  * RootEncoder video source fed by the glasses. RootEncoder hands us a SurfaceTexture; we decode
  * the glasses' HEVC frames straight into it with the sample's [HevcDecoder].
  */
-private class GlassesVideoSource : VideoSource() {
+private class GlassesVideoSource(private val health: StreamHealth) : VideoSource() {
 
   private val lock = Any()
   private var decoder: HevcDecoder? = null
@@ -780,10 +810,20 @@ private class GlassesVideoSource : VideoSource() {
       val out = Surface(surfaceTexture)
       surface = out
       decoder =
-          HevcDecoder().also { d ->
+          HevcDecoder(
+              { health.picture(android.os.SystemClock.elapsedRealtime()) },
+              { health.faults.incrementAndGet() },
+          ).also { d ->
             d.start(frameWidth, frameHeight, out)
             codecConfig?.let { d.decodeFrame(it, 0) }
           }
+    }
+  }
+
+  fun gap(cameraChanged: Boolean) {
+    synchronized(lock) {
+      if (cameraChanged) codecConfig = null
+      decoder?.resetInput(cameraChanged)
     }
   }
 
@@ -813,69 +853,4 @@ private class GlassesVideoSource : VideoSource() {
           isPortrait = frameHeight > frameWidth,
           forced = OrientationForced.NONE,
       )
-}
-
-// MARK: - H.265 Annex-B helpers
-
-internal object HevcNals {
-  const val VPS = 32
-  const val SPS = 33
-  const val PPS = 34
-  /** IRAP pictures (BLA/IDR/CRA): a decoder can start here. */
-  val IRAP_RANGE = 16..21
-
-  private val START_CODE = byteArrayOf(0, 0, 0, 1)
-
-  /** A NAL unit's payload position inside its frame (start code excluded). */
-  class Nal(val type: Int, val start: Int, val end: Int) {
-    val size: Int
-      get() = end - start
-
-    fun withStartCode(data: ByteArray): ByteArray {
-      val out = ByteArray(4 + size)
-      START_CODE.copyInto(out, 0)
-      data.copyInto(out, 4, start, end)
-      return out
-    }
-  }
-
-  fun split(data: ByteArray): List<Nal> {
-    val out = ArrayList<Nal>()
-    var payloadStart = -1
-    var i = 0
-    while (i + 2 < data.size) {
-      if (data[i].toInt() == 0 && data[i + 1].toInt() == 0 && data[i + 2].toInt() == 1) {
-        if (payloadStart >= 0) {
-          var end = i
-          // A 4-byte start code's leading zero belongs to the start code.
-          if (end > payloadStart && data[end - 1].toInt() == 0) end--
-          add(out, data, payloadStart, end)
-        }
-        payloadStart = i + 3
-        i += 3
-      } else {
-        i++
-      }
-    }
-    if (payloadStart >= 0 && payloadStart < data.size) add(out, data, payloadStart, data.size)
-    return out
-  }
-
-  private fun add(out: MutableList<Nal>, data: ByteArray, start: Int, end: Int) {
-    if (end - start < 2) return
-    val type = (data[start].toInt() shr 1) and 0x3F
-    out.add(Nal(type, start, end))
-  }
-
-  /** Re-assembles [nals] from [data] into one Annex-B buffer. */
-  fun join(data: ByteArray, nals: List<Nal>): ByteArray {
-    val out = ByteArray(nals.sumOf { it.size + 4 })
-    var offset = 0
-    for (nal in nals) {
-      START_CODE.copyInto(out, offset)
-      data.copyInto(out, offset + 4, nal.start, nal.end)
-      offset += 4 + nal.size
-    }
-    return out
-  }
 }

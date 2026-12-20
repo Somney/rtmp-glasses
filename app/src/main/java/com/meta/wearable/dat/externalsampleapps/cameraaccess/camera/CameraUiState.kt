@@ -59,6 +59,8 @@ data class CameraUiState(
     val isStartingLive: Boolean = false,
     // What the glasses are actually sending, e.g. "504×896 · 24 fps · 1.8 Mbps".
     val inputStats: String = "",
+    val healthStatus: String = "",
+    val labReport: String = "",
     // Frames per second actually going out to the server while live.
     val outputFps: Int = 0,
 ) {

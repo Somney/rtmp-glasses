@@ -6,13 +6,6 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-// HevcDecoder - On-device HEVC decode for the live preview
-//
-// Decodes the compressed HEVC frames delivered by the DAT SDK and renders them directly
-// to a Surface via MediaCodec (the GPU handles YUV->RGB). Replicates the SDK's
-// VideoDecoder NAL-parsing / enqueue logic: parse NAL units, cache config, activate on
-// the first keyframe, then feed each NAL separately.
-
 package com.meta.wearable.dat.externalsampleapps.cameraaccess.stream
 
 import android.media.MediaCodec
@@ -23,10 +16,16 @@ import android.os.HandlerThread
 import android.os.Process
 import android.util.Log
 import android.view.Surface
-import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.LinkedBlockingQueue
 
-class HevcDecoder {
+class HevcDecoder(
+    private val onPicture: () -> Unit = {},
+    private val onFault: () -> Unit = {},
+) {
+  private val gate = HevcGate()
+  private val fault = AtomicBoolean()
+
 
   companion object {
     private const val TAG = "HevcDecoder"
@@ -37,9 +36,7 @@ class HevcDecoder {
   }
 
   private class DecoderFrame(
-      val data: ByteBuffer,
-      val offset: Int = 0,
-      val size: Int = data.remaining(),
+      val data: ByteArray,
       val presentationTimeUs: Long = 0L,
       val isKeyFrame: Boolean = false,
       val isConfigFrame: Boolean = false,
@@ -67,10 +64,7 @@ class HevcDecoder {
   private val feedRunnable = Runnable { feedInputBuffers() }
 
   @Volatile private var mediaFormat: MediaFormat? = null
-  @Volatile private var cachedVideoCodec: ByteBuffer? = null
   @Volatile private var active = false
-  @Volatile private var firstInputFrame = true
-  @Volatile private var receivedKeyframe = false
   @Volatile private var outputSurface: Surface? = null
 
   fun start(width: Int, height: Int, surface: Surface) {
@@ -90,45 +84,27 @@ class HevcDecoder {
   }
 
   fun decodeFrame(data: ByteArray, presentationTimeUs: Long) {
-    if (data.isEmpty()) return
-
-    // Replicate SDK VideoDecoder.enqueue(buffer, presentationTimeUs) exactly:
-    // parse NAL units, cache config, activate on keyframe, feed each NAL separately.
-    val buffer = ByteBuffer.wrap(data)
-    val writableByteArray = data.copyOf()
-    var index = 0
-    val prefixFlags = BooleanArray(3)
-
-    index = findNalUnit(writableByteArray, index, data.size, prefixFlags)
-    while (index < data.size) {
-      val unitType = getH265NalUnitType(writableByteArray, index)
-      val isKeyFrame = isIrapNalType(unitType)
-      val isConfigFrame = unitType == 32 || unitType == 33 || unitType == 34
-
-      if (isConfigFrame) {
-        cachedVideoCodec = cloneByteBuffer(buffer)
-      } else if (isKeyFrame) {
-        if (!active) {
-          active = true
-          cachedVideoCodec?.let { cachedConfig -> enqueuePublic(cachedConfig) }
-        }
-        if (!receivedKeyframe) {
-          receivedKeyframe = true
-        }
-      }
-
-      enqueuePrivate(
-          DecoderFrame(
-              data = cloneByteBuffer(buffer),
-              offset = index,
-              presentationTimeUs = presentationTimeUs,
-              isKeyFrame = isKeyFrame,
-              isConfigFrame = isConfigFrame,
-          ),
-      )
-
-      index = findNalUnit(writableByteArray, index + 1, data.size, prefixFlags)
+    if (fault.getAndSet(false) || incomingDataQueue.remainingCapacity() < 2) {
+      onFault()
+      resetInput()
     }
+    gate.accept(data) { bytes, key, config ->
+      if (!active) {
+        active = true
+        activateDecoder()
+      }
+      if (active) {
+        incomingDataQueue.offer(DecoderFrame(bytes, if (config) 0L else presentationTimeUs, key, config))
+        decoderHandler?.post(feedRunnable)
+      }
+    }
+  }
+
+  fun resetInput(clearConfig: Boolean = false) {
+    gate.discontinuity(clearConfig)
+    active = false
+    decoderHandler = null
+    incomingDataQueue.clear()
   }
 
   fun stop() {
@@ -145,67 +121,8 @@ class HevcDecoder {
     decoder = null
     decoderThread?.quit()
     decoderThread = null
-    firstInputFrame = true
-    receivedKeyframe = false
-    cachedVideoCodec = null
+    gate.discontinuity(true)
     outputSurface = null
-  }
-
-  // Mirrors SDK VideoDecoder's public enqueue(ByteBuffer) — recursive entry for cached config
-  private fun enqueuePublic(buffer: ByteBuffer) {
-    val writableByteArray =
-        ByteBuffer.allocate(buffer.capacity())
-            .apply {
-              buffer.rewind()
-              put(buffer)
-              flip()
-              buffer.rewind()
-            }
-            .array()
-    var index = 0
-    val prefixFlags = BooleanArray(3)
-    index = findNalUnit(writableByteArray, index, buffer.limit(), prefixFlags)
-    while (index < buffer.limit()) {
-      val unitType = getH265NalUnitType(writableByteArray, index)
-      val isKeyFrame = isIrapNalType(unitType)
-      val isConfigFrame = unitType == 32 || unitType == 33 || unitType == 34
-      if (isConfigFrame) {
-        cachedVideoCodec = cloneByteBuffer(buffer)
-      } else if (isKeyFrame) {
-        if (!receivedKeyframe) {
-          receivedKeyframe = true
-        }
-      }
-      enqueuePrivate(
-          DecoderFrame(
-              data = cloneByteBuffer(buffer),
-              offset = index,
-              presentationTimeUs = 0,
-              isKeyFrame = isKeyFrame,
-              isConfigFrame = isConfigFrame,
-          ),
-      )
-      index = findNalUnit(writableByteArray, index + 1, buffer.limit(), prefixFlags)
-    }
-  }
-
-  // Mirrors SDK VideoDecoder's private enqueue(VideoFrame)
-  private fun enqueuePrivate(frame: DecoderFrame) {
-    if (!active) return
-    if (!frame.isConfigFrame && !receivedKeyframe) return
-    if (firstInputFrame) {
-      firstInputFrame = false
-      activateDecoder()
-    }
-    if (incomingDataQueue.remainingCapacity() == 0) {
-      Log.w(TAG, "Decoder queue full")
-      active = false
-      return
-    }
-    if (incomingDataQueue.offer(frame)) {
-      // An input buffer may already be waiting for this frame.
-      decoderHandler?.post(feedRunnable)
-    }
   }
 
   private fun ensureCodecsCreated() {
@@ -267,6 +184,7 @@ class HevcDecoder {
         codec.setCallback(
             object : MediaCodec.Callback() {
               override fun onInputBufferAvailable(codec: MediaCodec, index: Int) {
+                if (decoderHandler !== handler) return
                 synchronized(availableInputBuffers) { availableInputBuffers.addLast(index) }
                 feedInputBuffers()
               }
@@ -276,10 +194,13 @@ class HevcDecoder {
                   index: Int,
                   info: MediaCodec.BufferInfo,
               ) {
+                if (decoderHandler !== handler) return
                 onOutputBuffer(codec, index, info)
               }
 
               override fun onError(codec: MediaCodec, e: MediaCodec.CodecException) {
+                if (decoderHandler !== handler) return
+                fault.set(true)
                 Log.e(TAG, "Codec error: ${e.message}")
               }
 
@@ -291,8 +212,10 @@ class HevcDecoder {
         codec.start()
       }
     } catch (e: MediaCodec.CodecException) {
+      fault.set(true)
       Log.e(TAG, "Decoder activation codec exception: ${e.message}", e)
     } catch (e: Throwable) {
+      fault.set(true)
       Log.e(TAG, "Decoder activation exception: ${e.message}", e)
     }
   }
@@ -319,7 +242,6 @@ class HevcDecoder {
     }
   }
 
-  // Mirrors VideoDecoderBufferHandler.onInputBuffer — feeds ENTIRE buffer with offset
   private fun submit(codec: MediaCodec, index: Int, frame: DecoderFrame) {
     var bufferQueued = false
     try {
@@ -331,22 +253,17 @@ class HevcDecoder {
         return
       }
 
-      frame.data.rewind()
       inputBuffer.clear()
       inputBuffer.put(frame.data)
-      inputBuffer.flip()
-      val clampedSize = minOf(frame.size, inputBuffer.limit() - frame.offset)
       codec.queueInputBuffer(
-          index,
-          frame.offset,
-          clampedSize,
+          index, 0, frame.data.size,
           frame.presentationTimeUs,
           frame.flags,
       )
       bufferQueued = true
     } catch (e: Throwable) {
       Log.e(TAG, "Input buffer error: ${e.message}", e)
-      if (active) active = false
+      if (active) fault.set(true)
     } finally {
       if (!bufferQueued) {
         try {
@@ -364,101 +281,12 @@ class HevcDecoder {
       }
       // Render directly to the Surface — the GPU handles YUV→RGB conversion.
       codec.releaseOutputBuffer(index, true)
+      onPicture()
     } catch (e: Throwable) {
       Log.e(TAG, "Output buffer error: ${e.message}", e)
       try {
         codec.releaseOutputBuffer(index, false)
       } catch (_: Throwable) {}
     }
-  }
-
-  // --- NalUnitUtil (copied from SDK) ---
-
-  private fun findNalUnit(
-      data: ByteArray,
-      startOffset: Int,
-      endOffset: Int,
-      prefixFlags: BooleanArray,
-  ): Int {
-    val length = endOffset - startOffset
-    if (length == 0) return endOffset
-
-    when {
-      prefixFlags[0] -> {
-        clearPrefixFlags(prefixFlags)
-        return startOffset - 3
-      }
-      length > 1 && prefixFlags[1] && data[startOffset].toInt() == 1 -> {
-        clearPrefixFlags(prefixFlags)
-        return startOffset - 2
-      }
-      length > 2 &&
-          prefixFlags[2] &&
-          data[startOffset].toInt() == 0 &&
-          data[startOffset + 1].toInt() == 1 -> {
-        clearPrefixFlags(prefixFlags)
-        return startOffset - 1
-      }
-    }
-
-    val limit = endOffset - 1
-    var i = startOffset + 2
-    while (i < limit) {
-      if ((data[i].toInt() and 0xFE) != 0) {
-        // no NAL prefix here or next two positions
-      } else if (data[i - 2].toInt() == 0 && data[i - 1].toInt() == 0 && data[i].toInt() == 1) {
-        clearPrefixFlags(prefixFlags)
-        return i - 2
-      } else {
-        i -= 2
-      }
-      i += 3
-    }
-
-    prefixFlags[0] =
-        if (length > 2)
-            (data[endOffset - 3].toInt() == 0 &&
-                data[endOffset - 2].toInt() == 0 &&
-                data[endOffset - 1].toInt() == 1)
-        else
-            (if (length == 2)
-                (prefixFlags[2] &&
-                    data[endOffset - 2].toInt() == 0 &&
-                    data[endOffset - 1].toInt() == 1)
-            else (prefixFlags[1] && data[endOffset - 1].toInt() == 1))
-    prefixFlags[1] =
-        if (length > 1) (data[endOffset - 2].toInt() == 0 && data[endOffset - 1].toInt() == 0)
-        else (prefixFlags[2] && data[endOffset - 1].toInt() == 0)
-    prefixFlags[2] = data[endOffset - 1].toInt() == 0
-
-    return endOffset
-  }
-
-  private fun clearPrefixFlags(prefixFlags: BooleanArray) {
-    prefixFlags[0] = false
-    prefixFlags[1] = false
-    prefixFlags[2] = false
-  }
-
-  private fun getH265NalUnitType(data: ByteArray, offset: Int): Int {
-    if (offset + 3 >= data.size) return -1
-    return (data[offset + 3].toInt() and 0x7E) shr 1
-  }
-
-  // Any IRAP picture (BLA 16-18, IDR 19-20, CRA 21) is a decode-refresh point the decoder can
-  // (re)activate on. Detecting only IDR misses CRA keyframes some encoders emit, which leaves the
-  // preview black after the decoder deactivates on a full queue. Must match the recorder's keyframe
-  // definition so preview and recording stay consistent.
-  private fun isIrapNalType(unitType: Int): Boolean = unitType in 16..21
-
-  private fun cloneByteBuffer(original: ByteBuffer): ByteBuffer {
-    val clone: ByteBuffer =
-        if (original.isDirect) ByteBuffer.allocateDirect(original.capacity())
-        else ByteBuffer.allocate(original.capacity())
-    original.rewind()
-    clone.put(original)
-    original.rewind()
-    clone.flip()
-    return clone
   }
 }

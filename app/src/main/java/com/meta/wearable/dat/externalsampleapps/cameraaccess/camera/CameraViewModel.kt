@@ -590,6 +590,87 @@ class CameraViewModel(
     statsFrames = 0
   }
 
+  private var monitoring: Job? = null
+  private var recoveryJob: Job? = null
+
+  @Suppress("DEPRECATION")
+  private fun monitor(settings: LiveSettings) {
+    monitoring?.cancel()
+    val app = getApplication<Application>()
+    val wifi = app.getSystemService(android.net.wifi.WifiManager::class.java)
+    val power = app.getSystemService(android.os.PowerManager::class.java)
+    val health = livePublisher.health
+    val decode = settings.mode == com.meta.wearable.dat.externalsampleapps.cameraaccess.stream.LiveMode.COMPATIBLE
+    val history = ArrayDeque<String>()
+    val start = android.os.SystemClock.elapsedRealtime()
+    var previous = start
+    var pictures = 0L
+    var lastReset = start
+    var healthySince = start
+    var resets = 0
+    val header = "Glasses Live Lab · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
+        "Buffer ${settings.smoothingMs} ms · audio ${settings.audioSource}\n" +
+        if (decode) "Target ${settings.videoBitrateKbps} kbps · adaptive ${settings.adaptiveBitrate}" else "Passthrough"
+    _uiState.update { it.copy(labReport = "", healthStatus = "Starting") }
+    monitoring = viewModelScope.launch {
+      while (livePublisher.isActive) {
+        delay(1000)
+        if (!livePublisher.isActive) break
+        val ui = _uiState.value
+        val now = android.os.SystemClock.elapsedRealtime()
+        val count = health.pictures.get()
+        val fps = (count - pictures) * 1000 / (now - previous).coerceAtLeast(1)
+        previous = now
+        pictures = count
+        val age = now - health.lastInput
+        val status = when {
+          !ui.isStreaming -> ui.streamStateText
+          ui.liveState !is LiveState.Live -> ui.liveStatusText
+          else -> health.status(now, settings.smoothingMs, decode)
+        }
+        val signal = runCatching { wifi?.connectionInfo?.rssi }.getOrNull()
+            ?.takeIf { it in -126..-1 }?.let { "$it dBm" } ?: "n/a"
+        val thermal = when (power?.currentThermalStatus) {
+          0 -> "normal"
+          1 -> "light"
+          2 -> "moderate"
+          null -> "unknown"
+          else -> "severe+"
+        }
+        val fresh = if (decode) "decoded" else "forwarded"
+        val source = if (age >= 1500) "stale" else ui.inputStats
+        val output = if (now - health.lastOutput > 4000) "FPS stale" else ui.liveStatusText
+        history.addFirst("${(now-start)/1000}s · $status\n" +
+            "Input $source · age ${age}ms\n" +
+            "$fresh $fps fps · $output\n" +
+            "Wi-Fi $signal · thermal $thermal\n" +
+            "Queue ${livePublisher.queueDepth} · discarded ${livePublisher.dropped} · max gap ${health.longestGap}ms\n" +
+            "Decoder faults ${health.faults.get()} · resets $resets · camera retries $recoveryAttempts")
+        if (history.size > 60) history.removeLast()
+        _uiState.update { it.copy(healthStatus = status, labReport = header + "\n\n" + history.joinToString("\n\n")) }
+
+        // Never restart an intentionally paused camera or a camera that is already stopping.
+        if (!ui.isStreaming || userStoppedStream || !ui.isSessionActive) {
+          lastReset = now
+          healthySince = now
+          continue
+        }
+        if (status != "Monitoring" || fps == 0L) healthySince = now
+        if (now - healthySince >= 60_000) recoveryAttempts = 0
+        if (age >= 5000 && now - lastReset >= 5000) {
+          lastReset = now
+          onStreamTerminated()
+        } else if (decode && age < 1500 &&
+            now - health.lastPicture >= settings.smoothingMs + 3000L &&
+            now - lastReset >= settings.smoothingMs + 5000L) {
+          lastReset = now
+          resets++
+          livePublisher.resetDecoder()
+        }
+      }
+    }
+  }
+
   private fun onStreamTerminated() {
     // The glasses dropped the camera while live (not a stop the user asked for): keep the
     // connection to the server and restart the camera. Compatible mode keeps sending the last
@@ -603,11 +684,20 @@ class CameraViewModel(
       recoveryAttempts++
       Log.w(TAG, "Glasses stream dropped while live; restarting (attempt $recoveryAttempts)")
       wearablesViewModel.setRecentError("Glasses video dropped: reconnecting…")
-      viewModelScope.launch {
+      val withAudio = appliedAudioInStream
+      recoveryJob = viewModelScope.launch {
+        val previousVideo = videoJob
         clearStreamResources(keepLive = true)
+        previousVideo?.join()
+        livePublisher.resetCamera()
         delay(RECOVERY_DELAY_MS)
         if (_uiState.value.isLiveActive && _uiState.value.isSessionActive && stream == null) {
-          startStreaming()
+          beginStream(withAudio)
+          if (stream == null && livePublisher.isActive) {
+            livePublisher.stop()
+            StreamingService.stop(getApplication())
+            wearablesViewModel.setRecentError("Camera restart failed. Start Preview again.")
+          }
         }
       }
       return
@@ -856,11 +946,14 @@ class CameraViewModel(
             settings.audioSource == LiveAudioSource.GLASSES ||
                 settings.audioSource == LiveAudioSource.PHONE
         recoveryAttempts = 0
+        recoveryJob?.cancel()
         StreamingService.start(getApplication(), live = true, microphone = liveUsesPhoneMicService)
         // The encoder must run at the rate the glasses camera was actually started with.
         if (appliedFps > 0) settings = settings.copy(fps = appliedFps)
         val error = livePublisher.start(settings, codecConfig, lastFrameWidth, lastFrameHeight)
-        if (error != null) {
+        if (error == null) {
+          monitor(settings)
+        } else {
           wearablesViewModel.setRecentError(error)
           if (stream != null) StreamingService.start(getApplication())
         }
@@ -871,7 +964,9 @@ class CameraViewModel(
   }
 
   fun stopLive() {
+    recoveryJob?.cancel()
     livePublisher.stop()
+    if (stream == null) StreamingService.stop(getApplication())
     // Back to the normal preview notification (no mic type) while the glasses stream continues.
     if (stream != null) StreamingService.start(getApplication())
   }
