@@ -207,7 +207,15 @@ class LivePublisher(context: Context) {
               NoAudioSource()
             }
           }
-          LiveAudioSource.PHONE -> MicrophoneSource(MediaRecorder.AudioSource.CAMCORDER)
+          LiveAudioSource.PHONE -> MicrophoneSource(MediaRecorder.AudioSource.CAMCORDER).apply {
+            // Prefer the handset even if an HFP headset is still paired. Android controls routing.
+            runCatching {
+              appContext.getSystemService(android.media.AudioManager::class.java)
+                  ?.getDevices(android.media.AudioManager.GET_DEVICES_INPUTS)
+                  ?.firstOrNull { it.type == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC }
+                  ?.let { setPreferredDevice(it) }
+            }
+          }
           LiveAudioSource.NONE -> NoAudioSource()
         }
     val hasAudio = rawAudio !is NoAudioSource
@@ -244,7 +252,9 @@ class LivePublisher(context: Context) {
 
     val buffer = bufferSource
     if (buffer != null) {
-      glassesAudio.pcmDataCallback = { data, offset, size -> buffer.setBuffer(data, offset, size) }
+      glassesAudio.pcmDataCallback = { data, offset, size ->
+        health.pcm(android.os.SystemClock.elapsedRealtime(), size, buffer.setBuffer(data, offset, size))
+      }
     }
 
     if (settings.audioSource == LiveAudioSource.GLASSES_STREAM) {
@@ -255,7 +265,7 @@ class LivePublisher(context: Context) {
         if (engine === newEngine && streamAudioFrames == 0L) {
           onNotice?.invoke(
               "No audio is arriving from the glasses stream. Restart Preview, or pick " +
-                  "\"Glasses mic (Bluetooth)\" in stream settings.")
+                  "Phone mic in stream settings.")
         }
       }
     }
@@ -291,7 +301,7 @@ class LivePublisher(context: Context) {
   fun onGlassesStreamAudio(pcm: ByteArray, presentationTimeUs: Long) {
     val buffer = streamAudioBuffer ?: return
     streamAudioFrames++
-    buffer.setBuffer(pcm, presentationTimeUs)
+    health.pcm(android.os.SystemClock.elapsedRealtime(), pcm.size, buffer.setBuffer(pcm, presentationTimeUs))
   }
 
   /** Feed every compressed HEVC frame from the glasses here. No-op when not live. */
@@ -779,7 +789,8 @@ private class DelayedAudioSource(
     inner.start(
         object : GetMicrophoneData {
           override fun inputPCMData(frame: Frame) {
-            health.lastPcm = android.os.SystemClock.elapsedRealtime()
+            // BufferAudioSource can produce silence even when glasses input has stopped.
+            if (inner is MicrophoneSource) health.lastPcm = android.os.SystemClock.elapsedRealtime()
             val target = videoShiftUs()
             val diff = target - appliedShiftUs
             appliedShiftUs += diff.coerceIn(-MAX_STEP_US, MAX_STEP_US)

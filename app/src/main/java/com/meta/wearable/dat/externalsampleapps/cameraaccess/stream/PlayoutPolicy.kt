@@ -17,6 +17,9 @@ internal class PlayoutPolicy(private val base: Long, fps: Int) {
     target = maxOf(base + extra, target - gap / 40)
   }
 
+  fun limitDue(now: Long, scheduled: Long): Long =
+      if (base == 0L) now else minOf(scheduled, now + target + 250_000L)
+
   fun correction(margin: Long): Long {
     if (base == 0L) return 0L
     val error = target - margin

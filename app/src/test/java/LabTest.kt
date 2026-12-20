@@ -130,6 +130,8 @@ class LabTest {
 
   @Test fun lowLatencyAndAudioSafety() {
     val policy = PlayoutPolicy(250_000, 30)
+    check(policy.limitDue(100_000, 3_000_000) == 600_000L)
+    check(policy.limitDue(100_000, 130_000) == 130_000L)
     policy.arrival(1000)
     policy.arrival(1_770_000)
     check(policy.target == 500_000L)
@@ -142,5 +144,15 @@ class LabTest {
     check(h.clock.repeats == 1)
     h.reset(400)
     check(h.clock.repeats == 0)
+  }
+
+  @Test fun micInputAndRejectedBytesAreSessionScoped() {
+    val h = StreamHealth()
+    h.reset(100)
+    h.pcm(220, 960, 640)
+    h.pcm(240, 960, 0)
+    check(h.lastPcm == 240L && h.rejectedPcmBytes.get() == 1280L)
+    h.reset(300)
+    check(h.lastPcm == 0L && h.rejectedPcmBytes.get() == 0L)
   }
 }

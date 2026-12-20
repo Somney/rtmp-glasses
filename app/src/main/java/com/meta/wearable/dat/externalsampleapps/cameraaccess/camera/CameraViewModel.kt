@@ -671,7 +671,13 @@ class CameraViewModel(
         }
         val fresh = if (decode) "decoded" else "forwarded"
         val source = "${lastFrameWidth}×${lastFrameHeight} · $window"
-        val indicator = if (status == "Monitoring") warning else status
+        val indicator = when {
+          status != "Monitoring" -> status
+          warning != "Monitoring" -> warning
+          livePublisher.audioPath != "NONE" && now - start >= 5000 &&
+              (health.lastPcm == 0L || now - health.lastPcm > 2000) -> "Mic input missing"
+          else -> "Monitoring"
+        }
         val pcm = when {
           livePublisher.audioPath == "NONE" -> "off"
           health.lastPcm == 0L -> "waiting"
@@ -680,7 +686,7 @@ class CameraViewModel(
         val send = network?.let { "${it.queueBytesOut} B ($congestion%)" } ?: "n/a"
         val output = if (now - health.lastOutput > 4000) "FPS stale" else ui.liveStatusText
         val sample = "${(now-start)/1000}s · $indicator\n" +
-            "Glasses ${ui.glassesBattery?.let { "$it%" } ?: "n/a"} · thermal ${ui.glassesThermal} · PCM $pcm\n" +
+            "Glasses ${ui.glassesBattery?.let { "$it%" } ?: "n/a"} · thermal ${ui.glassesThermal} · PCM $pcm · rejected ${health.rejectedPcmBytes.get()} B\n" +
             "Arrival lag ${clock.lag}ms · repeated PTS ${clock.repeats} · jumps ${clock.jumps}\n" +
             "Fresh picture age ${picAge}ms · send queue $send\n" +
             "Input $source · age ${age}ms\n" +

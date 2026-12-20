@@ -17,6 +17,11 @@ internal class StreamHealth {
   @Volatile var clock = ArrivalClock()
     private set
   @Volatile var lastPcm = 0L
+  val rejectedPcmBytes = AtomicLong()
+  fun pcm(now: Long, size: Int, accepted: Int) {
+    lastPcm = now
+    rejectedPcmBytes.addAndGet((size - accepted).coerceAtLeast(0).toLong())
+  }
   @Synchronized fun sample(now: Long) = window(now).toString()
   @Synchronized fun window(now: Long): InputWindow {
     val elapsed = (now - windowStart).coerceAtLeast(1)
@@ -47,6 +52,7 @@ internal class StreamHealth {
     frames = 0
     bytes = 0
     lastPcm = 0L
+    rejectedPcmBytes.set(0)
     clock = ArrivalClock()
     pictures.set(0)
     faults.set(0)

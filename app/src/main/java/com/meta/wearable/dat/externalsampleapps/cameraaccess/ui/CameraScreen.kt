@@ -472,6 +472,8 @@ private fun TopBar(
               runCatching {
                 requireNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
                   file.inputStream().use { it.copyTo(out) }
+                  val summary = ui.labReport.substringBefore("Last 60 samples")
+                  out.write(("\n" + summary).toByteArray())
                 }
               }.isSuccess
             }
