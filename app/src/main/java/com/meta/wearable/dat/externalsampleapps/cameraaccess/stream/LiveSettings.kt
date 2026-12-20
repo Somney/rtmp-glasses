@@ -17,7 +17,13 @@ enum class LiveMode(val label: String) {
 
 /** Where the live stream's audio comes from. */
 enum class LiveAudioSource(val label: String) {
-  GLASSES("Glasses mic"),
+  /**
+   * Glasses mic carried inside the camera stream (SDK audio streaming). In sync with the video
+   * and doesn't open a Bluetooth call link, which competes with the video for bandwidth.
+   */
+  GLASSES_STREAM("Glasses mic (synced)"),
+  /** Glasses mic over a Bluetooth call (HFP) link. Fallback if synced audio isn't available. */
+  GLASSES("Glasses mic (Bluetooth)"),
   PHONE("Phone mic"),
   NONE("No audio"),
 }
@@ -37,14 +43,19 @@ data class LiveSettings(
     /** Glasses frame rate. The SDK accepts 2, 7, 15, 24 or 30. */
     val fps: Int = 24,
     /** Compatible mode only: H.264 bitrate. */
-    val videoBitrateKbps: Int = 4000,
-    val audioSource: LiveAudioSource = LiveAudioSource.GLASSES,
+    val videoBitrateKbps: Int = 6000,
+    val audioSource: LiveAudioSource = LiveAudioSource.GLASSES_STREAM,
     /** Smoothing buffer that evens out bursty frames from the glasses. 0 = off. */
     val smoothingMs: Int = 1000,
     /** Compatible mode only: lower the bitrate automatically on a congested network. */
     val adaptiveBitrate: Boolean = false,
     /** Reconnect automatically if the server connection drops. */
     val autoReconnect: Boolean = true,
+    /**
+     * Keep decoding the on-screen preview while live. Off saves CPU, heat and battery (the phone
+     * then decodes the glasses video once instead of twice), which keeps long streams steadier.
+     */
+    val previewWhileLive: Boolean = false,
 ) {
   companion object {
     val FPS_OPTIONS = listOf(15, 24, 30)
@@ -52,6 +63,8 @@ data class LiveSettings(
     val SMOOTHING_OPTIONS_MS = listOf(0, 500, 1000, 2000)
 
     const val AUDIO_SAMPLE_RATE = 44100
+    /** Sample rate requested for the glasses' in-stream (synced) audio. */
+    const val GLASSES_STREAM_SAMPLE_RATE = 48000
     const val AUDIO_BITRATE = 128 * 1000
 
     fun isSupportedUrl(url: String): Boolean {
@@ -92,6 +105,7 @@ class LiveSettingsStore(context: Context) {
             } ?: d.smoothingMs,
         adaptiveBitrate = prefs.getBoolean("adaptive", d.adaptiveBitrate),
         autoReconnect = prefs.getBoolean("reconnect", d.autoReconnect),
+        previewWhileLive = prefs.getBoolean("previewWhileLive", d.previewWhileLive),
     )
   }
 
@@ -107,6 +121,7 @@ class LiveSettingsStore(context: Context) {
         .putInt("smoothing", settings.smoothingMs)
         .putBoolean("adaptive", settings.adaptiveBitrate)
         .putBoolean("reconnect", settings.autoReconnect)
+        .putBoolean("previewWhileLive", settings.previewWhileLive)
         .apply()
   }
 }

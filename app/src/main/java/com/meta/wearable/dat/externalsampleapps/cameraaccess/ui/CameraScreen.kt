@@ -204,6 +204,32 @@ fun CameraScreen(
           },
       )
     }
+
+    if (ui.showMicPermissionRedirectConfirm) {
+      AlertDialog(
+          onDismissRequest = { cameraViewModel.cancelMicPermissionRedirect() },
+          title = { Text("Allow the glasses microphone?") },
+          text = {
+            Text(
+                "Synced audio sends the glasses mic inside the video stream. You'll be taken to " +
+                    "the Meta AI app to allow it. Skip to stream video only.")
+          },
+          confirmButton = {
+            TextButton(
+                onClick = {
+                  cameraViewModel.confirmMicPermissionRedirect(onRequestWearablesPermission)
+                },
+            ) {
+              Text(stringResource(R.string.camera_permission_continue))
+            }
+          },
+          dismissButton = {
+            TextButton(onClick = { cameraViewModel.cancelMicPermissionRedirect() }) {
+              Text("Skip")
+            }
+          },
+      )
+    }
   }
 }
 
@@ -242,6 +268,35 @@ private fun PreviewBackground(
 
     // Paused (device-initiated): the surface stays mounted (hasStream is true) so the last frame
     // freezes; dim it and badge it so a held frame reads as intentionally paused, not stalled.
+    // Preview decoding is switched off while live to save power (see Stream settings).
+    if (ui.isLiveActive && !ui.liveSettings.previewWhileLive && !ui.isPaused) {
+      Box(
+          modifier = Modifier.fillMaxSize().background(Color.Black),
+          contentAlignment = Alignment.Center,
+      ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+          Text(
+              text = "Streaming",
+              color = Color.White,
+              fontSize = 20.sp,
+              fontWeight = FontWeight.SemiBold,
+          )
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+              text =
+                  "Preview is paused while live to keep the stream steady and the phone cool. " +
+                      "Turn it on in Stream settings.",
+              color = Color.White.copy(alpha = 0.7f),
+              fontSize = 14.sp,
+              textAlign = TextAlign.Center,
+          )
+        }
+      }
+    }
+
     if (ui.isPaused) {
       Box(
           modifier =

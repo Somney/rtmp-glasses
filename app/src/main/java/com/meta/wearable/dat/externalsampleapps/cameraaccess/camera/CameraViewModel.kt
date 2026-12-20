@@ -30,6 +30,9 @@ import androidx.lifecycle.viewModelScope
 import com.meta.wearable.dat.camera.Camera
 import com.meta.wearable.dat.camera.Stream
 import com.meta.wearable.dat.camera.addCamera
+import com.meta.wearable.dat.camera.types.AudioCodec
+import com.meta.wearable.dat.camera.types.AudioFrame
+import com.meta.wearable.dat.camera.types.AudioSampleRate
 import com.meta.wearable.dat.camera.types.PhotoData
 import com.meta.wearable.dat.camera.types.StreamConfiguration
 import com.meta.wearable.dat.camera.types.StreamState
@@ -78,6 +81,8 @@ class CameraViewModel(
 
   companion object {
     private const val TAG = "CameraAccess:CameraViewModel"
+    private const val MAX_RECOVERY_ATTEMPTS = 5
+    private const val RECOVERY_DELAY_MS = 1500L
     private const val KEYFRAME_WAIT_STEP_MS = 25L
     private const val KEYFRAME_WAIT_MAX_MS = 500L
   }
@@ -109,6 +114,15 @@ class CameraViewModel(
   private var appliedQuality: LiveQuality? = null
   private var appliedFps = 0
   private var restartPreviewPending = false
+  // Whether the current camera stream carries the glasses' synced audio.
+  private var appliedAudioInStream = false
+  private var audioJob: Job? = null
+
+  // Set when the user (not the glasses) stops the camera, so a drop while live can be told apart
+  // from a deliberate stop and recovered automatically.
+  private var userStoppedStream = false
+  private var recoveryAttempts = 0
+  private var liveUsesPhoneMicService = false
 
   private val _uiState = MutableStateFlow(CameraUiState(liveSettings = liveSettingsStore.load()))
   val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
@@ -252,6 +266,7 @@ class CameraViewModel(
    */
   fun endSession() {
     val current = session ?: return
+    userStoppedStream = true
     _uiState.update { it.copy(sessionState = DeviceSessionState.STOPPING) }
     current.stop()
   }
@@ -301,18 +316,18 @@ class CameraViewModel(
     _uiState.update { it.copy(isStartingStream = true) }
     viewModelScope.launch {
       try {
+        var cameraGranted: Boolean? = null
         Wearables.checkPermissionStatus(Permission.CAMERA)
-            .onSuccess { status ->
-              if (status == PermissionStatus.Granted) {
-                beginStream()
-              } else {
-                _uiState.update { it.copy(showCameraPermissionRedirectConfirm = true) }
-              }
-            }
+            .onSuccess { status -> cameraGranted = status == PermissionStatus.Granted }
             .onFailure { error, _ ->
               Log.e(TAG, "Failed to check camera permission: ${error.description}")
               wearablesViewModel.setRecentError(error.getLocalizedDescription(getApplication()))
             }
+        when (cameraGranted) {
+          true -> beginStreamCheckingMic()
+          false -> _uiState.update { it.copy(showCameraPermissionRedirectConfirm = true) }
+          null -> Unit
+        }
       } finally {
         _uiState.update { it.copy(isStartingStream = false) }
       }
@@ -328,7 +343,7 @@ class CameraViewModel(
     viewModelScope.launch {
       val status = requestPermission(Permission.CAMERA)
       if (status == PermissionStatus.Granted) {
-        beginStream()
+        beginStreamCheckingMic()
       } else {
         wearablesViewModel.setRecentError(
             getApplication<Application>().getString(R.string.error_camera_permission_denied),
@@ -341,17 +356,69 @@ class CameraViewModel(
     _uiState.update { it.copy(showCameraPermissionRedirectConfirm = false) }
   }
 
-  private fun beginStream() {
+  private fun wantsSyncedAudio(): Boolean =
+      _uiState.value.liveSettings.audioSource == LiveAudioSource.GLASSES_STREAM
+
+  /**
+   * Synced audio rides in the camera stream and needs the glasses' microphone permission (granted
+   * in the Meta AI app). Ask for it first if needed; without it the stream starts video-only.
+   */
+  private suspend fun beginStreamCheckingMic() {
+    if (!wantsSyncedAudio()) {
+      beginStream(withAudio = false)
+      return
+    }
+    var granted = false
+    Wearables.checkPermissionStatus(Permission.MICROPHONE).onSuccess { status ->
+      granted = status == PermissionStatus.Granted
+    }
+    if (granted) {
+      beginStream(withAudio = true)
+    } else {
+      _uiState.update { it.copy(showMicPermissionRedirectConfirm = true) }
+    }
+  }
+
+  /** Confirmed from the mic prompt: requests the glasses mic, then starts the stream either way. */
+  fun confirmMicPermissionRedirect(requestPermission: suspend (Permission) -> PermissionStatus) {
+    _uiState.update { it.copy(showMicPermissionRedirectConfirm = false) }
+    if (!_uiState.value.isSessionActive || stream != null) return
+    viewModelScope.launch {
+      val granted = requestPermission(Permission.MICROPHONE) == PermissionStatus.Granted
+      if (!granted) {
+        wearablesViewModel.setRecentError(
+            "Glasses microphone not allowed: streaming video without synced audio")
+      }
+      beginStream(withAudio = granted)
+    }
+  }
+
+  fun cancelMicPermissionRedirect() {
+    _uiState.update { it.copy(showMicPermissionRedirectConfirm = false) }
+    if (_uiState.value.isSessionActive && stream == null) beginStream(withAudio = false)
+  }
+
+  private fun beginStream(withAudio: Boolean = false) {
     val current = session ?: return
     if (stream != null) return
-    // Foreground service keeps the stream/recording alive while backgrounded.
-    StreamingService.start(getApplication())
+    userStoppedStream = false
+    // Foreground service keeps the stream/recording alive while backgrounded. Keep the live
+    // notification (and mic service type) if this is a recovery during a live stream.
+    if (_uiState.value.isLiveActive) {
+      StreamingService.start(getApplication(), live = true, microphone = liveUsesPhoneMicService)
+    } else {
+      StreamingService.start(getApplication())
+    }
     val liveSettings = _uiState.value.liveSettings
     appliedQuality = liveSettings.quality
     appliedFps = liveSettings.fps
+    appliedAudioInStream = withAudio
     current
         .addCamera(
             StreamConfiguration(
+                // Synced glasses audio: PCM in the same stream as the video.
+                audioCodec =
+                    if (withAudio) AudioCodec.PCM(AudioSampleRate.RATE_48000, 1) else null,
                 videoQuality = liveSettings.quality.videoQuality,
                 frameRate = liveSettings.fps,
                 // Compressed HEVC so frames feed both the on-screen decoder and the passthrough
@@ -384,6 +451,7 @@ class CameraViewModel(
   /** Stops the camera stream but keeps the [DeviceSession] connected. */
   fun stopStreaming() {
     val current = camera ?: return
+    userStoppedStream = true
     _uiState.update { it.copy(streamState = StreamState.STOPPING) }
     current.stop()
     // The stream-state collector converges teardown when STOPPED/CLOSED arrives.
@@ -394,6 +462,11 @@ class CameraViewModel(
         viewModelScope.launch(frameDispatcher) {
           stream.videoStream.collect { handleVideoFrame(it) }
         }
+    if (appliedAudioInStream) {
+      audioJob = viewModelScope.launch(Dispatchers.IO) {
+        stream.audioStream.collect { frame -> handleAudioFrame(frame) }
+      }
+    }
     streamStateJob = viewModelScope.launch {
       // state replays its current value (STOPPED) on subscribe, and we subscribe before start().
       var hasBeenActive = false
@@ -427,6 +500,15 @@ class CameraViewModel(
     }
   }
 
+  private fun handleAudioFrame(frame: AudioFrame) {
+    // 16-bit PCM in native byte order; copy without moving the SDK's buffer position.
+    val buffer = frame.buffer.duplicate()
+    if (!buffer.hasRemaining()) return
+    val pcm = ByteArray(buffer.remaining())
+    buffer.get(pcm)
+    livePublisher.onGlassesStreamAudio(pcm, frame.presentationTimeUs)
+  }
+
   private fun handleVideoFrame(videoFrame: VideoFrame) {
     if (!videoFrame.isCompressed) return
 
@@ -453,7 +535,16 @@ class CameraViewModel(
     // Lazily create the decoder once a Surface is available; it renders directly to it. Prime it
     // with the cached config in case the surface arrived after the config frame. Guarded so a
     // concurrent setSurface(null) can't leave a decoder bound to a released Surface.
-    synchronized(decoderLock) {
+    // While live, the preview decoder is optional: skipping it means the phone decodes the
+    // glasses video once (for the stream) instead of twice, which keeps it cooler and steadier.
+    val skipPreview =
+        _uiState.value.isLiveActive && !_uiState.value.liveSettings.previewWhileLive
+    if (skipPreview) {
+      synchronized(decoderLock) {
+        hevcDecoder?.stop()
+        hevcDecoder = null
+      }
+    } else synchronized(decoderLock) {
       val surface = decoderSurface
       if (hevcDecoder == null && surface != null) {
         hevcDecoder =
@@ -500,6 +591,27 @@ class CameraViewModel(
   }
 
   private fun onStreamTerminated() {
+    // The glasses dropped the camera while live (not a stop the user asked for): keep the
+    // connection to the server and restart the camera. Compatible mode keeps sending the last
+    // frame meanwhile, so viewers see a short freeze instead of the stream ending.
+    val recover =
+        _uiState.value.isLiveActive &&
+            !userStoppedStream &&
+            _uiState.value.isSessionActive &&
+            recoveryAttempts < MAX_RECOVERY_ATTEMPTS
+    if (recover) {
+      recoveryAttempts++
+      Log.w(TAG, "Glasses stream dropped while live; restarting (attempt $recoveryAttempts)")
+      wearablesViewModel.setRecentError("Glasses video dropped: reconnecting…")
+      viewModelScope.launch {
+        clearStreamResources(keepLive = true)
+        delay(RECOVERY_DELAY_MS)
+        if (_uiState.value.isLiveActive && _uiState.value.isSessionActive && stream == null) {
+          startStreaming()
+        }
+      }
+      return
+    }
     // No more glasses frames: end the live stream too.
     if (_uiState.value.isLiveActive) livePublisher.stop()
     // Finalize an in-progress recording before releasing the foreground service / wake lock, so the
@@ -519,8 +631,10 @@ class CameraViewModel(
     }
   }
 
-  private fun clearStreamResources() {
-    livePublisher.stop()
+  private fun clearStreamResources(keepLive: Boolean = false) {
+    if (!keepLive) livePublisher.stop()
+    audioJob?.cancel()
+    audioJob = null
     videoJob?.cancel()
     videoJob = null
     streamStateJob?.cancel()
@@ -536,7 +650,7 @@ class CameraViewModel(
     statsBytes = 0
     statsFrames = 0
     _uiState.update { it.copy(inputStats = "") }
-    StreamingService.stop(getApplication())
+    if (!keepLive) StreamingService.stop(getApplication())
     // STOPPED is restartable, so only stop() detaches the capability; without it the next
     // addCamera() fails with "a capability of this type is already active". Stopping the camera
     // cascades to its stream child.
@@ -545,6 +659,7 @@ class CameraViewModel(
     stream = null
     appliedQuality = null
     appliedFps = 0
+    appliedAudioInStream = false
     _uiState.update { it.copy(streamState = StreamState.STOPPED, hasReceivedFirstFrame = false) }
     if (restartPreviewPending) {
       // Settings changed while previewing: start again with the new quality/fps.
@@ -678,11 +793,13 @@ class CameraViewModel(
     _uiState.update { it.copy(liveSettings = settings, showLiveSettings = false) }
     val cameraChanged =
         appliedQuality != null &&
-            (settings.quality != appliedQuality || settings.fps != appliedFps)
+            (settings.quality != appliedQuality ||
+                settings.fps != appliedFps ||
+                (settings.audioSource == LiveAudioSource.GLASSES_STREAM) != appliedAudioInStream)
     if (!cameraChanged) return
     if (_uiState.value.isLiveActive || _uiState.value.isRecording) {
       wearablesViewModel.setRecentError(
-          "New quality/frame rate applies when you stop and restart Preview")
+          "New quality, frame rate or audio applies when you stop and restart Preview")
     } else if (camera != null) {
       // Restart the glasses camera so the new quality/fps actually take effect.
       restartPreviewPending = true
@@ -713,7 +830,15 @@ class CameraViewModel(
     viewModelScope.launch {
       try {
         var settings = _uiState.value.liveSettings
-        if (settings.audioSource != LiveAudioSource.NONE && !requestRecordAudioPermission()) {
+        if (settings.audioSource == LiveAudioSource.GLASSES_STREAM && !appliedAudioInStream) {
+          wearablesViewModel.setRecentError(
+              "Synced glasses audio isn't on for this preview: going live without audio")
+          settings = settings.copy(audioSource = LiveAudioSource.NONE)
+        }
+        val needsPhoneMic =
+            settings.audioSource == LiveAudioSource.GLASSES ||
+                settings.audioSource == LiveAudioSource.PHONE
+        if (needsPhoneMic && !requestRecordAudioPermission()) {
           wearablesViewModel.setRecentError("Microphone permission denied, going live without audio")
           settings = settings.copy(audioSource = LiveAudioSource.NONE)
         }
@@ -727,11 +852,11 @@ class CameraViewModel(
           wearablesViewModel.setRecentError("Waiting for video from the glasses, try again in a second")
           return@launch
         }
-        StreamingService.start(
-            getApplication(),
-            live = true,
-            microphone = settings.audioSource != LiveAudioSource.NONE,
-        )
+        liveUsesPhoneMicService =
+            settings.audioSource == LiveAudioSource.GLASSES ||
+                settings.audioSource == LiveAudioSource.PHONE
+        recoveryAttempts = 0
+        StreamingService.start(getApplication(), live = true, microphone = liveUsesPhoneMicService)
         // The encoder must run at the rate the glasses camera was actually started with.
         if (appliedFps > 0) settings = settings.copy(fps = appliedFps)
         val error = livePublisher.start(settings, codecConfig, lastFrameWidth, lastFrameHeight)

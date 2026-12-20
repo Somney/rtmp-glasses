@@ -46,6 +46,8 @@ data class CameraUiState(
     val activePreview: CapturePreview? = null,
     // Drives the confirm prompt shown before the camera-permission redirect to the Meta AI app.
     val showCameraPermissionRedirectConfirm: Boolean = false,
+    // Prompt before redirecting to Meta AI for the glasses microphone (synced audio).
+    val showMicPermissionRedirectConfirm: Boolean = false,
     // True while the stream-start flow is in flight before the SDK stream state turns STARTING —
     // i.e. while the camera-permission check runs. Folded into isBusy so the Preview button stays
     // disabled for the whole flow, closing the gap where the SDK state machine hasn't moved yet.

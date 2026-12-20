@@ -87,8 +87,11 @@ Settings (⚙):
 | Frame rate | 15 / 24 / 30 fps. Preview restarts automatically to apply. In Compatible mode the output is held at exactly this rate. |
 | Video bitrate | Compatible mode only |
 | Lower bitrate on weak networks | Compatible mode only; leave off on home Wi-Fi |
-| Audio | Glasses mic (Bluetooth), phone mic, or none |
+| Audio | **Glasses mic (synced)**: carried inside the camera stream, in sync with the video, without a Bluetooth call link competing with the video (recommended; asks for the glasses' microphone permission in Meta AI). Also: Glasses mic (Bluetooth), phone mic, or none. |
+| Show preview while live | Off by default: the phone then decodes the video once instead of twice, which keeps long streams cooler and steadier. |
 | Auto-reconnect | Retries every 3 s if the connection to the server drops |
+
+If the glasses drop the camera while you're live (overheating, Bluetooth hiccup), the app restarts it automatically and keeps the connection to your server; viewers see a brief freeze instead of the stream ending.
 
 In Compatible mode the output is a fixed portrait size for the whole stream (Low 432×768, Medium 576×1024, High 720×1280), even when the glasses briefly lower their resolution. In OBS, rotate or crop the
 source if you want it landscape.

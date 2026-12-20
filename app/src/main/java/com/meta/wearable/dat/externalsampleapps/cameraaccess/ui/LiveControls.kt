@@ -145,6 +145,7 @@ fun LiveSettingsDialog(
   var mode by remember { mutableStateOf(initial.mode) }
   var smoothing by remember { mutableStateOf(initial.smoothingMs) }
   var adaptive by remember { mutableStateOf(initial.adaptiveBitrate) }
+  var previewWhileLive by remember { mutableStateOf(initial.previewWhileLive) }
   var quality by remember { mutableStateOf(initial.quality) }
   var fps by remember { mutableStateOf(initial.fps) }
   var bitrate by remember { mutableStateOf(initial.videoBitrateKbps) }
@@ -234,7 +235,7 @@ fun LiveSettingsDialog(
             }
           }
 
-          Section("Audio") {
+          Section("Audio (synced is best; Preview restarts to apply)") {
             LiveAudioSource.entries.forEach { a ->
               FilterChip(selected = audio == a, onClick = { audio = a }, label = { Text(a.label) })
             }
@@ -246,6 +247,14 @@ fun LiveSettingsDialog(
                 modifier = Modifier.weight(1f),
             )
             Switch(checked = adaptive, onCheckedChange = { adaptive = it })
+          }
+
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Show preview while live (uses more battery and heat)",
+                modifier = Modifier.weight(1f),
+            )
+            Switch(checked = previewWhileLive, onCheckedChange = { previewWhileLive = it })
           }
 
           Row(verticalAlignment = Alignment.CenterVertically) {
@@ -268,6 +277,7 @@ fun LiveSettingsDialog(
                       audioSource = audio,
                       smoothingMs = smoothing,
                       adaptiveBitrate = adaptive,
+                      previewWhileLive = previewWhileLive,
                       autoReconnect = reconnect,
                   ),
               )

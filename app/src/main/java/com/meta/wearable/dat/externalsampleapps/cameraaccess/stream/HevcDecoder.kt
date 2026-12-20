@@ -249,6 +249,20 @@ class HevcDecoder {
         decoderHandler = handler
 
         codec.reset()
+        mediaFormat?.let { format ->
+          // Real-time priority, and low-latency mode where the decoder supports it, so frames
+          // come out as soon as they're decoded instead of being held in the codec's pipeline.
+          format.setInteger(MediaFormat.KEY_PRIORITY, 0)
+          val lowLatency =
+              runCatching {
+                    codec.codecInfo
+                        .getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC)
+                        .isFeatureSupported(
+                            android.media.MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+                  }
+                  .getOrDefault(false)
+          if (lowLatency) format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
         codec.configure(mediaFormat, outputSurface, null, 0)
         codec.setCallback(
             object : MediaCodec.Callback() {

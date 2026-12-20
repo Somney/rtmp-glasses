@@ -90,6 +90,10 @@ class LivePublisher(context: Context) {
   private var usingGlassesAudio = false
 
   @Volatile private var engine: Engine? = null
+
+  // Glasses audio carried in the camera stream (synced option).
+  @Volatile private var streamAudioBuffer: BufferAudioSource? = null
+  @Volatile private var streamAudioFrames = 0L
   private val pacer =
       FramePacer("live") { data, pts, isConfig -> engine?.onFrame(data, pts, isConfig) }
   private var autoReconnect = true
@@ -166,8 +170,15 @@ class LivePublisher(context: Context) {
 
     // Audio first: routing the glasses mic can take a moment and may fail (no HFP link).
     var bufferSource: BufferAudioSource? = null
+    var sampleRate = LiveSettings.AUDIO_SAMPLE_RATE
     val rawAudio: AudioSource =
         when (settings.audioSource) {
+          LiveAudioSource.GLASSES_STREAM -> {
+            // Fed by onGlassesStreamAudio() with the glasses' own timestamps. A generous jitter
+            // margin absorbs bursty delivery; timestamps are corrected for it, so sync holds.
+            sampleRate = LiveSettings.GLASSES_STREAM_SAMPLE_RATE
+            BufferAudioSource(bufferCapacityMs = 3000, latencyMs = 300)
+          }
           LiveAudioSource.GLASSES -> {
             if (glassesAudio.prepare()) {
               usingGlassesAudio = true
@@ -194,8 +205,10 @@ class LivePublisher(context: Context) {
     val newEngine: Engine =
         when (settings.mode) {
           LiveMode.PASSTHROUGH ->
-              PassthroughEngine(connectChecker, audioSource, hasAudio, smoothed = delayUs > 0)
-          LiveMode.COMPATIBLE -> CompatibleEngine(appContext, connectChecker, audioSource, hasAudio)
+              PassthroughEngine(
+                  connectChecker, audioSource, hasAudio, sampleRate, smoothed = delayUs > 0)
+          LiveMode.COMPATIBLE ->
+              CompatibleEngine(appContext, connectChecker, audioSource, hasAudio, sampleRate)
         }
     val error =
         try {
@@ -213,6 +226,19 @@ class LivePublisher(context: Context) {
     val buffer = bufferSource
     if (buffer != null) {
       glassesAudio.pcmDataCallback = { data, offset, size -> buffer.setBuffer(data, offset, size) }
+    }
+
+    if (settings.audioSource == LiveAudioSource.GLASSES_STREAM) {
+      streamAudioFrames = 0
+      streamAudioBuffer = rawAudio as BufferAudioSource
+      scope.launch {
+        kotlinx.coroutines.delay(6000)
+        if (engine === newEngine && streamAudioFrames == 0L) {
+          onNotice?.invoke(
+              "No audio is arriving from the glasses stream. Restart Preview, or pick " +
+                  "\"Glasses mic (Bluetooth)\" in stream settings.")
+        }
+      }
     }
 
     _state.value = LiveState.Connecting
@@ -235,6 +261,13 @@ class LivePublisher(context: Context) {
     }
   }
 
+  /** PCM (16-bit, mono, native order) from the glasses' camera stream. No-op unless in use. */
+  fun onGlassesStreamAudio(pcm: ByteArray, presentationTimeUs: Long) {
+    val buffer = streamAudioBuffer ?: return
+    streamAudioFrames++
+    buffer.setBuffer(pcm, presentationTimeUs)
+  }
+
   /** Feed every compressed HEVC frame from the glasses here. No-op when not live. */
   fun onHevcFrame(data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) {
     if (engine != null) pacer.offer(data, presentationTimeUs, isCodecConfig)
@@ -248,6 +281,7 @@ class LivePublisher(context: Context) {
   private fun stopInternal() {
     val current = engine
     engine = null
+    streamAudioBuffer = null
     pacer.stop()
     if (current != null) {
       runCatching { current.stop() }.onFailure { Log.w(TAG, "stop failed", it) }
@@ -322,6 +356,7 @@ private class PassthroughEngine(
     connectChecker: ConnectChecker,
     private val audioSource: AudioSource,
     private val hasAudio: Boolean,
+    private val sampleRate: Int,
     /** Frames arrive evenly paced by the FramePacer: stamp them with the send time. */
     private val smoothed: Boolean,
 ) : Engine {
@@ -388,14 +423,14 @@ private class PassthroughEngine(
     rtmp.setReTries(if (settings.autoReconnect) 50 else 0)
 
     if (hasAudio) {
-      if (!audioSource.init(LiveSettings.AUDIO_SAMPLE_RATE, false, false, false)) {
+      if (!audioSource.init(sampleRate, false, false, false)) {
         return "Could not open the microphone"
       }
       val encoderOk =
           audioEncoder.prepareAudioEncoder(
-              LiveSettings.AUDIO_BITRATE, LiveSettings.AUDIO_SAMPLE_RATE, false)
+              LiveSettings.AUDIO_BITRATE, sampleRate, false)
       if (!encoderOk) return "Could not start the audio encoder"
-      rtmp.setAudioInfo(LiveSettings.AUDIO_SAMPLE_RATE, false)
+      rtmp.setAudioInfo(sampleRate, false)
       // Audio is sent right away but stamped later (smoothing delay): let the sender re-order.
       if (settings.smoothingMs > 0) rtmp.setDelay(settings.smoothingMs + 300L)
     } else {
@@ -543,6 +578,7 @@ private class CompatibleEngine(
     connectChecker: ConnectChecker,
     audioSource: AudioSource,
     private val hasAudio: Boolean,
+    private val sampleRate: Int,
 ) : Engine {
 
   companion object {
@@ -580,7 +616,9 @@ private class CompatibleEngine(
     videoSource.frameHeight = frameHeight
 
     val videoBitrate = settings.videoBitrateKbps * 1000
-    val videoOk =
+    // H.264 High profile packs noticeably more detail into the same bitrate than the Baseline
+    // profile phones default to. Fall back to the default if this phone's encoder refuses it.
+    fun prepare(profile: Int, level: Int): Boolean =
         try {
           stream.prepareVideo(
               width = width,
@@ -588,11 +626,18 @@ private class CompatibleEngine(
               bitrate = videoBitrate,
               fps = settings.fps,
               iFrameInterval = KEYFRAME_INTERVAL_S,
+              profile = profile,
+              level = level,
           )
         } catch (e: Exception) {
-          Log.e(TAG, "prepareVideo failed", e)
+          Log.e(TAG, "prepareVideo failed (profile $profile)", e)
           false
         }
+    val videoOk =
+        prepare(
+            android.media.MediaCodecInfo.CodecProfileLevel.AVCProfileHigh,
+            android.media.MediaCodecInfo.CodecProfileLevel.AVCLevel41,
+        ) || prepare(-1, -1)
     if (!videoOk) return "This phone's video encoder rejected the settings"
     // Constant output frame rate: the fps limiter (on by default) drops extra frames, and force
     // render repeats the last frame when the glasses are late, so viewers get a steady fps.
@@ -601,7 +646,7 @@ private class CompatibleEngine(
     val audioOk =
         try {
           stream.prepareAudio(
-              sampleRate = LiveSettings.AUDIO_SAMPLE_RATE,
+              sampleRate = sampleRate,
               isStereo = false,
               bitrate = LiveSettings.AUDIO_BITRATE,
               echoCanceler = false,
