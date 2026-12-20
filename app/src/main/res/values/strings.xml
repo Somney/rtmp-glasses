@@ -2,7 +2,7 @@
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2" project="cameraaccess">
 
     <!-- App -->
-    <string name="app_name" description="Launcher label / app name">Glasses Live Stable</string>
+    <string name="app_name" description="Launcher label / app name">POV Live</string>
 
     <!-- App chrome -->
     <string name="scaffold_error_icon_description" description="Content description for the error snackbar icon">Camera Access error</string>
@@ -20,7 +20,7 @@
     <string name="error_activity_unavailable" description="Error shown when registration is tapped but no activity is available">Can\'t open right now. Try again.</string>
 
     <!-- Camera Screen -->
-    <string name="camera_access_icon_description" description="Camera Access icon description">Camera Access icon</string>
+    <string name="camera_access_icon_description" description="Camera Access icon description">POV Live glasses</string>
     <string name="live_preview" description="Live preview content description">Live preview</string>
     <string name="waiting_for_active_device" description="Waiting for active device message">Waiting for an active device</string>
     <string name="status_session" description="Session status chip label">Session</string>
@@ -80,7 +80,7 @@
     <!-- Streaming notification -->
     <string name="notification_channel_name" description="Streaming notification channel name">Glasses streaming</string>
     <string name="notification_channel_description" description="Streaming notification channel description">Notifications for active camera streaming</string>
-    <string name="notification_title" description="Streaming notification title">Glasses Live Stable</string>
+    <string name="notification_title" description="Streaming notification title">POV Live</string>
     <string name="notification_body" description="Streaming notification body">Streaming from your glasses.</string>
     <string name="notification_body_live" description="Streaming notification body while publishing">Live: sending your glasses camera to the stream server.</string>
 

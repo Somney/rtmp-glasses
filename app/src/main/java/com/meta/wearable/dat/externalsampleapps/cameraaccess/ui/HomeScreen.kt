@@ -32,7 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -68,11 +71,12 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       Icon(
-          painter = painterResource(id = R.drawable.camera_access_icon),
+          painter = painterResource(id = R.drawable.pov_mark),
           contentDescription = stringResource(R.string.camera_access_icon_description),
-          tint = AppColor.DeepBlue,
-          modifier = Modifier.size(80.dp * LocalDensity.current.density),
+          tint = Color(0xFF10192B),
+          modifier = Modifier.size(100.dp).background(Color(0xFFC2FF38), RoundedCornerShape(26.dp)).padding(12.dp),
       )
+      Text(stringResource(R.string.app_name), fontSize = 30.sp, fontWeight = FontWeight.Bold)
       Column(
           verticalArrangement = Arrangement.spacedBy(12.dp),
           modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),

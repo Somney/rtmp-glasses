@@ -176,7 +176,7 @@ class StreamingService : Service() {
         .setContentText(
             getString(if (live) R.string.notification_body_live else R.string.notification_body),
         )
-        .setSmallIcon(R.drawable.ic_launcher_foreground)
+        .setSmallIcon(R.drawable.pov_mark)
         .setOngoing(true)
         .setContentIntent(pendingIntent)
         .setPriority(NotificationCompat.PRIORITY_LOW)

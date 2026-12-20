@@ -390,9 +390,9 @@ private fun StatusPlaceholder(
       verticalArrangement = Arrangement.Center,
   ) {
     Icon(
-        painter = painterResource(id = R.drawable.camera_access_icon),
+        painter = painterResource(id = R.drawable.pov_mark),
         contentDescription = stringResource(R.string.camera_access_icon_description),
-        tint = Color.White,
+        tint = Color(0xFFC2FF38),
         modifier = Modifier.size(88.dp),
     )
     Spacer(modifier = Modifier.height(12.dp))
@@ -519,7 +519,7 @@ private fun TopBar(
               dismissButton = {
                 Column {
                   if (ui.labFile != null) TextButton(onClick = {
-                    save.launch("Glasses-Live-${System.currentTimeMillis()}.txt")
+                    save.launch("POV-Live-${System.currentTimeMillis()}.txt")
                   }) { Text("Save full session") }
                   TextButton(onClick = { showReport = false }) { Text("Close") }
                 }

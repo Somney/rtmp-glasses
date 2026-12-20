@@ -624,7 +624,7 @@ class CameraViewModel(
     var lastReset = start
     var healthySince = start
     var resets = 0
-    val header = "Glasses Live Stable 2.0 · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
+    val header = "POV Live 2.0 · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
         "Buffer ${settings.smoothingMs} ms · audio ${livePublisher.audioPath} (selected $requested) · SDK audio $appliedAudioInStream · preview ${settings.previewWhileLive}\n" +
         if (decode) "Target ${settings.videoBitrateKbps} kbps · adaptive ${settings.adaptiveBitrate}" else "Passthrough"
     _uiState.update { it.copy(reportSummary = "", reportSamples = emptyList(), reportBytes = 0L, labFile = null, healthStatus = "Starting") }
