@@ -4,12 +4,12 @@ An Android app that streams the camera (and mic) of Meta AI glasses to your own 
 server. It's built for a **glasses → phone → MediaMTX → OBS** setup.
 
 > **Unofficial.** This is a hobby project, not affiliated with or endorsed by Meta. It uses Meta's
-> Wearables Device Access Toolkit, which is in developer preview: it only works with
-> **Developer Mode** enabled on your glasses, and Meta may change or break it at any time.
+> Wearables Device Access Toolkit. Until it's approved by Meta, it only works with **Developer Mode**,
+> and Meta may change or break it at any time.
 > Only stream people who know they're being recorded, and follow your local laws and
 > [Meta's Acceptable Use Policy](https://wearables.developer.meta.com/acceptable-use-policy).
 
-It is Meta's official *CameraAccess* sample (Wearables Device Access Toolkit 1.0.1) with a live
+It is Meta's official *CameraAccess* sample (Wearables Device Access Toolkit 1.2.0) with a live
 streaming pipeline added. Two stream modes:
 
 ```
@@ -22,8 +22,20 @@ Original quality:            glasses H.265 ─ smoothing buffer ─ Enhanced RTM
 
 ## 1. Install
 
-**Requirements:** an Android 12+ phone, Meta AI glasses paired in the Meta AI app, and
-**Developer Mode** turned on in the Meta AI app (Settings → your glasses → Developer Mode).
+**Requirements:** an Android 12+ phone and Meta AI glasses paired in the Meta AI app, plus
+**Developer Mode** in the Meta AI app.
+
+> **Developer Mode changed on December 9, 2026.** Meta now only lets you turn it on if you have a
+> *verified* developer account in the [Wearables Developer Center](https://wearables.developer.meta.com/)
+> and your Meta AI account is designated as its test account. It's free for individuals:
+> 1. Sign in to the Wearables Developer Center and register as a developer (accept the Acceptable Use Policy).
+> 2. Complete **identity verification** (IDV) for your organization.
+> 3. Go to **Team → Members**, select **Connect** on your row, enter the email of the Meta account
+>    you use in the Meta AI app, select **Get link**, and accept it while signed in to that account.
+> 4. In the Meta AI app (signed in with that account): **Settings → App Info**, tap the version
+>    number five times, and turn on **Developer Mode**.
+>
+> You must be 18+. See Meta's [verification guide](https://wearables.developer.meta.com/docs/develop/verification/).
 
 1. On your phone, download the latest APK:
    **[GlassesLive.apk](../../releases/latest/download/GlassesLive.apk)** (or pick a build on the

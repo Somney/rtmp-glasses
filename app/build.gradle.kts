@@ -33,18 +33,23 @@ android {
     applicationId = "com.glasseslive.hq"
     minSdk = 31
     targetSdk = 36
-    versionCode = 5
-    versionName = "1.4"
+    versionCode = 6
+    versionName = "1.5"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
     // Meta Wearables Device Access Toolkit Setup
     // Without Developer Mode, these values need to be set with credentials from the app registered
     // in Wearables Developer Center
+    // "0"/"0" = Developer Mode build (only verified developers' designated accounts can use it).
+    // Real IDs from your Wearables Developer Center integration let release-channel testers and,
+    // once approved, everyone use the app without Developer Mode. CI passes them as secrets.
     manifestPlaceholders["mwdat_application_id"] =
-        localProperties.getProperty("mwdat_application_id", "0")
+        System.getenv("MWDAT_APPLICATION_ID")?.takeIf { it.isNotBlank() }
+            ?: localProperties.getProperty("mwdat_application_id", "0")
     manifestPlaceholders["mwdat_client_token"] =
-        localProperties.getProperty("mwdat_client_token", "0")
+        System.getenv("MWDAT_CLIENT_TOKEN")?.takeIf { it.isNotBlank() }
+            ?: localProperties.getProperty("mwdat_client_token", "0")
   }
 
   // Release signing comes only from environment variables (GitHub Actions secrets). The key is

@@ -46,13 +46,10 @@
             android:name="com.meta.wearable.mwdat.CLIENT_TOKEN"
             android:value="${mwdat_client_token}"
             />
-        <!-- Privacy: don't send SDK usage analytics or crash reports to Meta -->
+        <!-- Privacy: don't send SDK usage analytics or crash reports to Meta
+             (since SDK 1.1 this one flag covers both) -->
         <meta-data
             android:name="com.meta.wearable.mwdat.ANALYTICS_OPT_OUT"
-            android:value="true"
-            />
-        <meta-data
-            android:name="com.meta.wearable.mwdat.CRASH_REPORTING_OPT_OUT"
             android:value="true"
             />
 

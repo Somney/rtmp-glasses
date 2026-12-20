@@ -48,6 +48,10 @@ jobs:
         env:
           GLASSESLIVE_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           GLASSESLIVE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          # Optional: Wearables Developer Center credentials. Without them the app is a
+          # Developer Mode build.
+          MWDAT_APPLICATION_ID: ${{ secrets.MWDAT_APPLICATION_ID }}
+          MWDAT_CLIENT_TOKEN: ${{ secrets.MWDAT_CLIENT_TOKEN }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease
