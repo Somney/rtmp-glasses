@@ -2,7 +2,7 @@
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2" project="cameraaccess">
 
     <!-- App -->
-    <string name="app_name" description="Launcher label / app name">Glasses Live HQ</string>
+    <string name="app_name" description="Launcher label / app name">Glasses Live Lab</string>
 
     <!-- App chrome -->
     <string name="scaffold_error_icon_description" description="Content description for the error snackbar icon">Camera Access error</string>
@@ -80,7 +80,7 @@
     <!-- Streaming notification -->
     <string name="notification_channel_name" description="Streaming notification channel name">Glasses streaming</string>
     <string name="notification_channel_description" description="Streaming notification channel description">Notifications for active camera streaming</string>
-    <string name="notification_title" description="Streaming notification title">Glasses Live HQ</string>
+    <string name="notification_title" description="Streaming notification title">Glasses Live Lab</string>
     <string name="notification_body" description="Streaming notification body">Streaming from your glasses.</string>
     <string name="notification_body_live" description="Streaming notification body while publishing">Live: sending your glasses camera to the stream server.</string>
 

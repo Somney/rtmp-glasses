@@ -1,0 +1,24 @@
+name: Glasses Live Lab
+on:
+  push:
+    branches: [glasses-lab]
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: bash gradlew --no-daemon testDebugUnitTest assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlassesLiveLab
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

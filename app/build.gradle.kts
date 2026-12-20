@@ -30,11 +30,11 @@ android {
   buildFeatures { buildConfig = true }
 
   defaultConfig {
-    applicationId = "com.glasseslive.hq"
+    applicationId = "com.glasseslive.hq.lab"
     minSdk = 31
     targetSdk = 36
     versionCode = 7
-    versionName = "1.6"
+    versionName = "1.7-lab"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
