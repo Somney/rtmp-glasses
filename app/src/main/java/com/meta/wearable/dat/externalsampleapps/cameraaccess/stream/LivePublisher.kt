@@ -95,6 +95,15 @@ class LivePublisher(context: Context) {
   @Volatile private var streamAudioBuffer: BufferAudioSource? = null
   @Volatile private var streamAudioFrames = 0L
   internal val health = StreamHealth()
+  val spanMs get() = pacer.spanMs
+  val waitMs get() = pacer.residenceMs
+  val targetMs get() = pacer.targetMs
+  val wantsStreamAudio get() = streamAudioBuffer != null
+  @Volatile private var sendStats: StreamingStatsReport? = null
+  @Volatile private var statsAt = 0L
+  fun network(now: Long) = sendStats?.takeIf { now - statsAt < 3500 }
+  var audioPath = "NONE"
+    private set
   val timing get() = "Target ${pacer.targetMs}ms · queued span ${pacer.spanMs}ms · last wait ${pacer.residenceMs}ms · resyncs ${pacer.resyncs}"
   val queueDepth get() = pacer.depth
   val dropped get() = pacer.dropped
@@ -149,6 +158,8 @@ class LivePublisher(context: Context) {
         }
 
         override fun onStreamingStats(report: StreamingStatsReport) {
+          sendStats = report
+          statsAt = android.os.SystemClock.elapsedRealtime()
           engine?.onStats(report)
         }
       }
@@ -200,10 +211,12 @@ class LivePublisher(context: Context) {
           LiveAudioSource.NONE -> NoAudioSource()
         }
     val hasAudio = rawAudio !is NoAudioSource
+    sendStats = null
+    audioPath = if (hasAudio) settings.audioSource.name else "NONE"
     // Video is held back by the smoothing buffer; hold audio back by the same amount.
     val audioSource =
-        if (hasAudio && delayUs > 0) {
-          DelayedAudioSource(rawAudio, delayUs) { pacer.scheduleShiftUs }
+        if (hasAudio) {
+          DelayedAudioSource(rawAudio, delayUs, health) { pacer.scheduleShiftUs }
         } else {
           rawAudio
         }
@@ -262,7 +275,8 @@ class LivePublisher(context: Context) {
     return try {
       newEngine.start(url)
       if (usingGlassesAudio && !glassesAudio.startRecording()) {
-        Log.w(TAG, "Glasses mic capture did not start; stream continues with silence")
+        audioPath = "Bluetooth capture failed"
+        onNotice?.invoke("Bluetooth microphone failed. Restart with Phone mic or No audio.")
       }
       null
     } catch (e: Exception) {
@@ -282,7 +296,7 @@ class LivePublisher(context: Context) {
 
   /** Feed every compressed HEVC frame from the glasses here. No-op when not live. */
   fun onHevcFrame(data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) {
-    if (engine != null) health.input(android.os.SystemClock.elapsedRealtime(), data.size, isCodecConfig)
+    if (engine != null) health.input(android.os.SystemClock.elapsedRealtime(), data.size, isCodecConfig, presentationTimeUs)
     if (engine != null) pacer.offer(data, presentationTimeUs, isCodecConfig)
   }
 
@@ -739,6 +753,7 @@ private class CompatibleEngine(
 private class DelayedAudioSource(
     private val inner: AudioSource,
     private val delayUs: Long,
+    private val health: StreamHealth,
     /** Extra delay the video pacer has drifted by; audio follows it gradually. */
     private val videoShiftUs: () -> Long,
 ) : AudioSource() {
@@ -764,6 +779,7 @@ private class DelayedAudioSource(
     inner.start(
         object : GetMicrophoneData {
           override fun inputPCMData(frame: Frame) {
+            health.lastPcm = android.os.SystemClock.elapsedRealtime()
             val target = videoShiftUs()
             val diff = target - appliedShiftUs
             appliedShiftUs += diff.coerceIn(-MAX_STEP_US, MAX_STEP_US)

@@ -44,7 +44,7 @@ data class LiveSettings(
     val fps: Int = 30,
     /** Compatible mode only: H.264 bitrate. */
     val videoBitrateKbps: Int = 8000,
-    val audioSource: LiveAudioSource = LiveAudioSource.GLASSES_STREAM,
+    val audioSource: LiveAudioSource = LiveAudioSource.NONE,
     /** Smoothing buffer that evens out bursty frames from the glasses. 0 = off. */
     val smoothingMs: Int = 500,
     /** Compatible mode only: lower the bitrate automatically on a congested network. */
@@ -60,7 +60,7 @@ data class LiveSettings(
   companion object {
     val FPS_OPTIONS = listOf(15, 24, 30)
     val BITRATE_OPTIONS_KBPS = listOf(2500, 4000, 6000, 8000)
-    val SMOOTHING_OPTIONS_MS = listOf(0, 500, 1000, 2000)
+    val SMOOTHING_OPTIONS_MS = listOf(0, 250, 500, 1000, 2000)
 
     const val AUDIO_SAMPLE_RATE = 44100
     /** Sample rate requested for the glasses' in-stream (synced) audio. */

@@ -63,6 +63,8 @@ import java.nio.ByteBuffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.collectLatest
+import com.meta.wearable.dat.externalsampleapps.cameraaccess.stream.SessionStats
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -166,6 +168,16 @@ class CameraViewModel(
 
   init {
     videoRecorder.setAudioInputHandler(audioInputHandler)
+    viewModelScope.launch {
+      deviceSelector.activeDeviceFlow().collectLatest { id ->
+        _uiState.update { it.copy(glassesBattery = null, glassesThermal = "n/a") }
+        if (id != null) Wearables.devicesMetadata[id]?.collect { device ->
+          _uiState.update { it.copy(
+              glassesBattery = device.batteryLevel.takeIf { level -> level in 0..100 },
+              glassesThermal = device.thermalLevel.toString()) }
+        }
+      }
+    }
 
     livePublisher.onNotice = { message -> wearablesViewModel.setRecentError(message) }
 
@@ -501,6 +513,7 @@ class CameraViewModel(
   }
 
   private fun handleAudioFrame(frame: AudioFrame) {
+    if (!livePublisher.wantsStreamAudio) return
     // 16-bit PCM in native byte order; copy without moving the SDK's buffer position.
     val buffer = frame.buffer.duplicate()
     if (!buffer.hasRemaining()) return
@@ -531,7 +544,9 @@ class CameraViewModel(
     // primed with a complete VPS+SPS+PPS set.
     csdCollector.offer(byteArray)
 
-    // Feed the preview decoder first so recorder muxing never delays it.
+    // Give live output priority over optional preview decoding.
+    livePublisher.onHevcFrame(byteArray, presentationTimeUs, videoFrame.isCodecConfig)
+
     // Lazily create the decoder once a Surface is available; it renders directly to it. Prime it
     // with the cached config in case the surface arrived after the config frame. Guarded so a
     // concurrent setSurface(null) can't leave a decoder bound to a released Surface.
@@ -557,8 +572,6 @@ class CameraViewModel(
       hevcDecoder?.decodeFrame(byteArray, presentationTimeUs)
     }
 
-    // Forward to the live publisher (decodes into its own encoder surface). No-op when not live.
-    livePublisher.onHevcFrame(byteArray, presentationTimeUs, videoFrame.isCodecConfig)
 
     // Hand off to the recorder thread; never blocks the preview.
     if (videoRecorder.isRecording.value) {
@@ -602,17 +615,28 @@ class CameraViewModel(
     val health = livePublisher.health
     val decode = settings.mode == com.meta.wearable.dat.externalsampleapps.cameraaccess.stream.LiveMode.COMPATIBLE
     val history = ArrayDeque<String>()
+    val stats = SessionStats(settings.fps, settings.quality == LiveQuality.HIGH)
+    val requested = _uiState.value.liveSettings.audioSource
+    val oldFile = _uiState.value.labFile
     val start = android.os.SystemClock.elapsedRealtime()
     var previous = start
     var pictures = 0L
     var lastReset = start
     var healthySince = start
     var resets = 0
-    val header = "Glasses Live Lab 1.8 · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
-        "Buffer ${settings.smoothingMs} ms · audio ${settings.audioSource}\n" +
+    val header = "Glasses Live Lab 1.9 · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
+        "Buffer ${settings.smoothingMs} ms · audio ${livePublisher.audioPath} (selected $requested) · SDK audio $appliedAudioInStream · preview ${settings.previewWhileLive}\n" +
         if (decode) "Target ${settings.videoBitrateKbps} kbps · adaptive ${settings.adaptiveBitrate}" else "Passthrough"
-    _uiState.update { it.copy(labReport = "", healthStatus = "Starting") }
+    _uiState.update { it.copy(labReport = "", labFile = null, healthStatus = "Starting") }
     monitoring = viewModelScope.launch {
+      var file = withContext(Dispatchers.IO) {
+        runCatching {
+          oldFile?.delete()
+          java.io.File.createTempFile("lab-", ".txt", app.cacheDir).apply {
+            writeText(header + "\nStarted UTC " + java.time.Instant.now() + "\n")
+          }
+        }.getOrNull()
+      }
       while (livePublisher.isActive) {
         delay(1000)
         if (!livePublisher.isActive) break
@@ -623,6 +647,14 @@ class CameraViewModel(
         previous = now
         pictures = count
         val age = (now - health.lastInput).coerceAtLeast(0)
+        val window = health.window(now)
+        val network = livePublisher.network(now)
+        val congestion = network?.queueCongestionPercent?.toInt() ?: -1
+        val picAge = (now - health.lastPicture).coerceAtLeast(0L)
+        val clock = health.clock
+        val warning = stats.update(window, fps,
+            if (decode && now - health.lastOutput < 3000 && ui.liveState is LiveState.Live) ui.outputFps else 0,
+            livePublisher.waitMs, livePublisher.spanMs, livePublisher.targetMs, clock.lag, picAge, congestion)
         val status = when {
           !ui.isStreaming -> ui.streamStateText
           ui.liveState !is LiveState.Live -> ui.liveStatusText
@@ -638,17 +670,34 @@ class CameraViewModel(
           else -> "severe+"
         }
         val fresh = if (decode) "decoded" else "forwarded"
-        val source = "${lastFrameWidth}×${lastFrameHeight} · ${health.sample(now)}"
+        val source = "${lastFrameWidth}×${lastFrameHeight} · $window"
+        val indicator = if (status == "Monitoring") warning else status
+        val pcm = when {
+          livePublisher.audioPath == "NONE" -> "off"
+          health.lastPcm == 0L -> "waiting"
+          else -> "${(now - health.lastPcm).coerceAtLeast(0)}ms ago"
+        }
+        val send = network?.let { "${it.queueBytesOut} B ($congestion%)" } ?: "n/a"
         val output = if (now - health.lastOutput > 4000) "FPS stale" else ui.liveStatusText
-        history.addFirst("${(now-start)/1000}s · $status\n" +
+        val sample = "${(now-start)/1000}s · $indicator\n" +
+            "Glasses ${ui.glassesBattery?.let { "$it%" } ?: "n/a"} · thermal ${ui.glassesThermal} · PCM $pcm\n" +
+            "Arrival lag ${clock.lag}ms · repeated PTS ${clock.repeats} · jumps ${clock.jumps}\n" +
+            "Fresh picture age ${picAge}ms · send queue $send\n" +
             "Input $source · age ${age}ms\n" +
             "$fresh $fps fps · Output $output\n" +
             "Wi-Fi $signal · thermal $thermal\n" +
             "${livePublisher.timing}\n" +
             "Queue ${livePublisher.queueDepth} · discarded ${livePublisher.dropped} · max gap ${health.longestGap}ms\n" +
-            "Decoder faults ${health.faults.get()} · resets $resets · camera retries $recoveryAttempts")
+            "Decoder faults ${health.faults.get()} · resets $resets · camera retries $recoveryAttempts"
+        history.addFirst(sample)
         if (history.size > 60) history.removeLast()
-        _uiState.update { it.copy(healthStatus = status, labReport = header + "\n\n" + history.joinToString("\n\n")) }
+        val summary = stats.summary()
+        val current = file
+        if (current != null && !withContext(Dispatchers.IO) {
+              runCatching { current.appendText("\n$sample\n") }.isSuccess
+            }) file = null
+        val report = "$header\n$summary\nLast 60 samples · newest first\n\n" + history.joinToString("\n\n")
+        _uiState.update { it.copy(healthStatus = indicator, labReport = report, labFile = file) }
 
         // Never restart an intentionally paused camera or a camera that is already stopping.
         if (!ui.isStreaming || userStoppedStream || !ui.isSessionActive) {
@@ -933,8 +982,8 @@ class CameraViewModel(
           wearablesViewModel.setRecentError("Microphone permission denied, going live without audio")
           settings = settings.copy(audioSource = LiveAudioSource.NONE)
         }
-        if (settings.audioSource == LiveAudioSource.GLASSES) {
-          // The glasses mic can only be routed to one consumer: free it from the recorder.
+        if (_uiState.value.includeAudioInStream || settings.audioSource == LiveAudioSource.GLASSES) {
+          // Release any local recorder Bluetooth call route, even when going live video-only.
           runCatching { videoRecorder.releaseGlassesAudioPrewarm() }
           _uiState.update { it.copy(includeAudioInStream = false) }
         }

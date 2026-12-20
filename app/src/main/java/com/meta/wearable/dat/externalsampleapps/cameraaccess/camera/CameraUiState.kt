@@ -61,6 +61,9 @@ data class CameraUiState(
     val inputStats: String = "",
     val healthStatus: String = "",
     val labReport: String = "",
+    val labFile: java.io.File? = null,
+    val glassesBattery: Int? = null,
+    val glassesThermal: String = "n/a",
     // Frames per second actually going out to the server while live.
     val outputFps: Int = 0,
 ) {

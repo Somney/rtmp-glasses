@@ -170,7 +170,11 @@ class FramePacer(
       }
       lastPtsUs = item.ptsUs
 
-      var due = item.ptsUs + offsetUs
+      // A forward timestamp discontinuity used to park the consumer for up to 3 s.
+      // Limit the wait to the target plus a short allowance for an early batch.
+      val dueLimit = now + delay + 250_000L
+      var due = minOf(item.ptsUs + offsetUs, dueLimit)
+      offsetUs = due - item.ptsUs
       val slack = due - now
       if (slack < -LATE_TOLERANCE_US) {
         // Stall longer than the buffer: show this frame now and continue from here.

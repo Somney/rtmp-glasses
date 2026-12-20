@@ -15,6 +15,12 @@
 package com.meta.wearable.dat.externalsampleapps.cameraaccess.ui
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.AndroidExternalSurface
 import androidx.compose.foundation.background
@@ -451,30 +457,58 @@ private fun TopBar(
           active = ui.liveState is com.meta.wearable.dat.externalsampleapps.cameraaccess.stream.LiveState.Live,
           present = ui.isLiveActive,
       )
-      if (ui.labReport.isNotEmpty()) {
+      ui.glassesBattery?.let { level ->
+        Text("Glasses battery $level%", color = if (level <= 15) AppColor.Yellow else Color.White,
+            fontSize = 13.sp)
+      }
+      run {
         var showReport by remember { mutableStateOf(false) }
         val context = androidx.compose.ui.platform.LocalContext.current
-        Text(
-            if (ui.isLiveActive) "Stats › ${ui.healthStatus}" else "Last stream › Stats",
-            color = if (ui.isLiveActive && ui.healthStatus != "Monitoring") AppColor.Yellow else Color.White,
-            fontSize = 14.sp,
-            modifier = Modifier.clickable { showReport = true }.padding(vertical = 8.dp),
-        )
+        val scope = rememberCoroutineScope()
+        val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+          val file = ui.labFile
+          if (uri != null && file != null) scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+              runCatching {
+                requireNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
+                  file.inputStream().use { it.copyTo(out) }
+                }
+              }.isSuccess
+            }
+            android.widget.Toast.makeText(context, if (ok) "Session saved" else "Export failed",
+                android.widget.Toast.LENGTH_SHORT).show()
+          }
+        }
+        androidx.compose.material3.Button(onClick = { showReport = true }) {
+          Text("Diagnostics")
+        }
+        if (ui.isLiveActive) {
+          val steady = ui.healthStatus == "Monitoring"
+          Text(if (steady) "Video · steady" else ui.healthStatus,
+              color = if (steady) Color(0xFFA5F2B2) else AppColor.Yellow, fontSize = 14.sp)
+        }
         if (showReport) {
           AlertDialog(
               onDismissRequest = { showReport = false },
               title = { Text("Stream diagnostics") },
               text = {
-                Text(ui.labReport, modifier = Modifier.verticalScroll(rememberScrollState()), fontSize = 13.sp)
+                Text(ui.labReport.ifEmpty { "Go Live to start diagnostics. Copy the last minute or save the full session before starting another stream." }, modifier = Modifier.verticalScroll(rememberScrollState()), fontSize = 13.sp)
               },
               confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = ui.labReport.isNotEmpty(), onClick = {
                   val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
                   clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Stream diagnostics", ui.labReport))
                   showReport = false
                 }) { Text("Copy report") }
               },
-              dismissButton = { TextButton(onClick = { showReport = false }) { Text("Close") } },
+              dismissButton = {
+                Column {
+                  if (ui.labFile != null) TextButton(onClick = {
+                    save.launch("Glasses-Lab-${System.currentTimeMillis()}.txt")
+                  }) { Text("Save full session") }
+                  TextButton(onClick = { showReport = false }) { Text("Close") }
+                }
+              },
           )
         }
       }

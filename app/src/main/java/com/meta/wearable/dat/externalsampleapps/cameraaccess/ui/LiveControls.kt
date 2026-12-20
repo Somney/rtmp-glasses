@@ -235,11 +235,19 @@ fun LiveSettingsDialog(
             }
           }
 
-          Section("Audio (synced is best; Preview restarts to apply)") {
+          Section("Audio · changing synced audio restarts Preview") {
             LiveAudioSource.entries.forEach { a ->
               FilterChip(selected = audio == a, onClick = { audio = a }, label = { Text(a.label) })
             }
           }
+
+          Text(when (audio) {
+            LiveAudioSource.NONE -> "Best video in Lab tests. No microphone audio."
+            LiveAudioSource.PHONE -> "Best tested option with sound. Keep the phone mic uncovered."
+            LiveAudioSource.GLASSES_STREAM -> "Synced audio may reduce picture detail and add delay."
+            LiveAudioSource.GLASSES -> "Bluetooth call mode may cause severe lag and broken audio."
+          }, color = if (audio == LiveAudioSource.GLASSES || audio == LiveAudioSource.GLASSES_STREAM)
+              AppColor.Yellow else Color.Unspecified)
 
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text(

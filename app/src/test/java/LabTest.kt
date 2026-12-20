@@ -96,4 +96,51 @@ class LabTest {
     check(!p.canResync(2_000_000, false, headers + nal(1)))
     check(p.canResync(2_000_000, false, key))
   }
+
+  @Test fun arrivalClockHandlesBurstsAndCameraRestarts() {
+    val clock = ArrivalClock()
+    clock.add(100, 8_000_000)
+    clock.add(2100, 8_100_000)
+    check(clock.lag == 1900L)
+    clock.add(2100, 8_100_000)
+    check(clock.repeats == 1)
+    clock.add(2110, 10_010_000)
+    check(clock.lag == 0L)
+    clock.add(2200, 100)
+    check(clock.jumps == 1 && clock.lag == 0L)
+    clock.add(3200, 5_000_000)
+    check(clock.jumps == 2 && clock.lag == 0L)
+  }
+
+  @Test fun reportKeepsOldPeaksAndFlagsRepeatedOutput() {
+    val stats = SessionStats(30, true)
+    fun add(rate: Long, fresh: Long = 29, wait: Long = 500, net: Int = 0) =
+        stats.update(InputWindow(29, rate, 0, 1000), fresh, 30, wait, 500, 500, 0, 10, net)
+    check(add(56, wait = 5317).startsWith("Video queued"))
+    repeat(65) { add(750) }
+    check(add(44, 3).startsWith("Possible repeated"))
+    check(add(44) == "Monitoring")
+    add(44)
+    check(add(44) == "Low input bitrate")
+    check(add(750, net = 90).startsWith("Send queue"))
+    check(add(750) == "Monitoring")
+    check(stats.summary().contains("5317"))
+    check(stats.summary().contains("possible repeats 1"))
+  }
+
+  @Test fun lowLatencyAndAudioSafety() {
+    val policy = PlayoutPolicy(250_000, 30)
+    policy.arrival(1000)
+    policy.arrival(1_770_000)
+    check(policy.target == 500_000L)
+    check(!policy.canResync(6_000_000, true, headers + nal(20)))
+    check(policy.canResync(6_000_000, false, headers + nal(20)))
+    val h = StreamHealth()
+    h.reset(100)
+    h.input(200, 30, false, 10_000)
+    h.input(300, 30, false, 10_000)
+    check(h.clock.repeats == 1)
+    h.reset(400)
+    check(h.clock.repeats == 0)
+  }
 }
