@@ -4,13 +4,7 @@
 // as-is, that becomes stutter followed by a "fast-forward" burst. The pacer holds frames for a
 // target delay and releases them evenly, on the schedule of their capture timestamps.
 //
-// It keeps that buffer topped up for the whole session:
-//  - margin = how far ahead of the output we are (queued video + time until the next frame is due)
-//  - margin below half the target (after a stall) -> play ~8% slower until it's rebuilt
-//  - margin above 1.5x the target -> play ~8% faster until it's back down
-//  - a frame later than its slot (a stall longer than the whole buffer) is shown immediately and
-//    the schedule restarts from it; the slowdown then rebuilds the buffer, so smoothing recovers
-//    instead of being lost for the rest of the stream.
+// PlayoutPolicy adjusts the target after gaps and corrects drift using queued media time.
 //
 // [scheduleShiftUs] reports how far the schedule has moved from its starting point, so audio can
 // be delayed by the same amount and stay in sync.
@@ -27,14 +21,12 @@ class FramePacer(
     private val onGap: (Boolean) -> Unit = {},
     private val sink: (data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) -> Unit,
 ) {
-  private class Item(val data: ByteArray, val ptsUs: Long, val isConfig: Boolean, val epoch: Long)
+  private class Item(val data: ByteArray, val ptsUs: Long, val isConfig: Boolean, val epoch: Long, val arrival: Long)
 
   companion object {
     private const val TAG = "GlassesLive:Pacer"
     private const val CAPACITY = 400
     private const val LATE_TOLERANCE_US = 30_000L
-    // Max schedule adjustment per frame: ~2.5 ms at 30 fps ≈ 8% speed change, not noticeable.
-    private const val MAX_ADJUST_PER_FRAME_US = 2_500L
     // Timestamp jumps bigger than this (glasses restarted the stream) re-anchor everything.
     private const val MAX_PTS_GAP_US = 3_000_000L
   }
@@ -50,6 +42,17 @@ class FramePacer(
   @Volatile var emittedFrames: Long = 0L
     private set
 
+  @Volatile private var policy = PlayoutPolicy(0, 30)
+  private var audio = false
+  val targetMs get() = policy.target / 1000
+  val spanMs get() = queue.peek()?.let { head ->
+    val end = newestPtsUs
+    if (head.isConfig || end <= head.ptsUs) 0L else (end - head.ptsUs) / 1000
+  } ?: 0L
+  @Volatile var residenceMs = 0L
+    private set
+  @Volatile var resyncs = 0L
+    private set
   val depth: Int get() = queue.size
   @Volatile var dropped = 0L
     private set
@@ -78,9 +81,12 @@ class FramePacer(
   @Volatile private var reanchor = false
   private var lastPtsUs = Long.MIN_VALUE
 
-  fun start() {
+  fun start(fps: Int, hasAudio: Boolean) {
     if (running) return
-    running = true
+    policy = PlayoutPolicy(delayUs, fps)
+    audio = hasAudio
+    residenceMs = 0L
+    resyncs = 0L
     dropped = 0L
     deliveredEpoch = epoch
     reanchor = false
@@ -93,6 +99,7 @@ class FramePacer(
         Thread({ loop() }, "FramePacer-$name").apply {
           priority = Thread.MAX_PRIORITY
         }
+    running = true
     thread?.start()
   }
 
@@ -105,16 +112,31 @@ class FramePacer(
 
   @Synchronized fun offer(data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) {
     if (!running) return
-    if (!isCodecConfig) newestPtsUs = presentationTimeUs
-    if (!queue.offer(Item(data, presentationTimeUs, isCodecConfig, epoch))) {
+    val arrival = nowUs()
+    if (!isCodecConfig) {
+      policy.arrival(arrival)
+      val head = queue.peek()
+      if (head != null && !head.isConfig &&
+          policy.canResync(presentationTimeUs - head.ptsUs, audio, data)) {
+        resyncs++
+        discardBacklog()
+      }
+      newestPtsUs = presentationTimeUs
+    }
+    if (!queue.offer(Item(data, presentationTimeUs, isCodecConfig, epoch, arrival))) {
       // Far more than the buffer can hold: the consumer is stuck. Start fresh.
       Log.w(TAG, "Pacer overflow, dropping ${queue.size} frames")
-      dropped += queue.size
-      epoch++
-      queue.clear()
-      reanchor = true
-      queue.offer(Item(data, presentationTimeUs, isCodecConfig, epoch))
+      discardBacklog()
+      queue.offer(Item(data, presentationTimeUs, isCodecConfig, epoch, arrival))
     }
+  }
+
+  private fun discardBacklog() {
+    epoch++
+    dropped += queue.size
+    queue.clear()
+    reanchor = true
+    thread?.let { LockSupport.unpark(it) }
   }
 
   private fun nowUs(): Long = System.nanoTime() / 1000
@@ -128,7 +150,7 @@ class FramePacer(
             break
           }
       if (item.epoch != epoch) continue
-      val delay = delayUs
+      val delay = policy.target
       if (delay <= 0L || item.isConfig) {
         emit(item)
         continue
@@ -158,17 +180,9 @@ class FramePacer(
         val newest = newestPtsUs
         val queued = if (newest != Long.MIN_VALUE) maxOf(0L, newest - item.ptsUs) else 0L
         val margin = slack + queued
-        if (margin < delay / 2) {
-          // Buffer ran low: slow down a touch to rebuild it.
-          val step = minOf(delay - margin, MAX_ADJUST_PER_FRAME_US)
-          offsetUs += step
-          due += step
-        } else if (margin > delay + delay / 2) {
-          // Too much buffered: speed up a touch to bring delay back down.
-          val step = minOf(margin - delay, MAX_ADJUST_PER_FRAME_US)
-          offsetUs -= step
-          due -= step
-        }
+        val step = policy.correction(margin)
+        offsetUs += step
+        due += step
       }
       scheduleShiftUs = offsetUs - initialOffsetUs
 
@@ -189,6 +203,7 @@ class FramePacer(
         onGap(cameraEpoch > deliveredEpoch)
         deliveredEpoch = item.epoch
       }
+      if (!item.isConfig) residenceMs = (nowUs() - item.arrival) / 1000
       sink(item.data, item.ptsUs, item.isConfig)
       if (!item.isConfig) emittedFrames++
     } catch (e: Exception) {

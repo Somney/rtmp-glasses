@@ -197,7 +197,7 @@ fun LiveSettingsDialog(
               color = if (modeMismatch) AppColor.Red else Color.Unspecified,
           )
 
-          Section("Smoothing buffer (evens out stutter / fast-forward; adds this much delay)") {
+          Section("Smoothing buffer (can add up to 250 ms after input gaps)") {
             LiveSettings.SMOOTHING_OPTIONS_MS.forEach { ms ->
               FilterChip(
                   selected = smoothing == ms,

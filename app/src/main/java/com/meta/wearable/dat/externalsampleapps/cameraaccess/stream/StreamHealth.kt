@@ -10,7 +10,23 @@ internal class StreamHealth {
   @Volatile var lastOutput = 0L
   @Volatile var longestGap = 0L
 
-  fun input(now: Long) {
+  private var bytes = 0L
+  private var frames = 0L
+  private var windowStart = 0L
+
+  @Synchronized fun sample(now: Long): String {
+    val elapsed = (now - windowStart).coerceAtLeast(1)
+    val result = "${frames * 1000 / elapsed} fps · ${bytes * 8 / elapsed} kbps · $bytes B / ${elapsed}ms"
+    windowStart = now
+    frames = 0
+    bytes = 0
+    return result
+  }
+
+  @Synchronized fun input(now: Long, size: Int = 0, config: Boolean = false) {
+    bytes += size
+    if (config) return
+    frames++
     val prev = lastInput
     if (prev > 0) longestGap = maxOf(longestGap, now - prev)
     lastInput = now
@@ -21,7 +37,10 @@ internal class StreamHealth {
     pictures.incrementAndGet()
   }
 
-  fun reset(now: Long) {
+  @Synchronized fun reset(now: Long) {
+    windowStart = now
+    frames = 0
+    bytes = 0
     pictures.set(0)
     faults.set(0)
     lastPicture = now

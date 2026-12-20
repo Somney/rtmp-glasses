@@ -57,4 +57,43 @@ class LabTest {
     h.picture(12000)
     check(h.status(12000, 1000, false) == "No output FPS update")
   }
+
+  @Test fun inputWindowsCountBytesAndExcludeConfigFromFps() {
+    val health = StreamHealth()
+    health.reset(100)
+    health.input(110, 100, true)
+    check(health.lastInput == 100L)
+    repeat(25) { health.input(120, 996) }
+    check(health.sample(1100) == "25 fps · 200 kbps · 25000 B / 1000ms")
+    check(health.sample(2100) == "0 fps · 0 kbps · 0 B / 1000ms")
+    health.input(2200, 1000)
+    health.reset(2300)
+    check(health.sample(2800).startsWith("0 fps · 0 kbps"))
+  }
+
+  @Test fun adaptiveTargetCapsAndDecays() {
+    val p = PlayoutPolicy(500_000, 30)
+    p.arrival(0)
+    p.arrival(668_000)
+    check(p.target == 750_000L)
+    repeat(300) { p.arrival(668_000L + (it + 1) * 40_000L) }
+    check(p.target == 500_000L)
+    check(p.correction(p.target) == 0L)
+    check(p.correction(0) in 1L..2778L)
+    check(p.correction(6_000_000) in -8333L..-8000L)
+    val off = PlayoutPolicy(0, 30)
+    off.arrival(0)
+    off.arrival(900_000)
+    check(off.target == 0L && off.correction(900_000) == 0L)
+  }
+
+  @Test fun backlogSkipsOnlyAtSelfContainedVideoOnlyIdr() {
+    val p = PlayoutPolicy(500_000, 30)
+    val key = headers + nal(19)
+    check(!p.canResync(900_000, false, key))
+    check(!p.canResync(2_000_000, true, key))
+    check(!p.canResync(2_000_000, false, nal(19)))
+    check(!p.canResync(2_000_000, false, headers + nal(1)))
+    check(p.canResync(2_000_000, false, key))
+  }
 }

@@ -95,6 +95,7 @@ class LivePublisher(context: Context) {
   @Volatile private var streamAudioBuffer: BufferAudioSource? = null
   @Volatile private var streamAudioFrames = 0L
   internal val health = StreamHealth()
+  val timing get() = "Target ${pacer.targetMs}ms · queued span ${pacer.spanMs}ms · last wait ${pacer.residenceMs}ms · resyncs ${pacer.resyncs}"
   val queueDepth get() = pacer.depth
   val dropped get() = pacer.dropped
   fun resetCamera() = pacer.resetCamera()
@@ -257,7 +258,7 @@ class LivePublisher(context: Context) {
     }
     pacer.delayUs = delayUs
     engine = newEngine
-    pacer.start()
+    pacer.start(settings.fps, hasAudio)
     return try {
       newEngine.start(url)
       if (usingGlassesAudio && !glassesAudio.startRecording()) {
@@ -281,7 +282,7 @@ class LivePublisher(context: Context) {
 
   /** Feed every compressed HEVC frame from the glasses here. No-op when not live. */
   fun onHevcFrame(data: ByteArray, presentationTimeUs: Long, isCodecConfig: Boolean) {
-    if (engine != null && !isCodecConfig) health.input(android.os.SystemClock.elapsedRealtime())
+    if (engine != null) health.input(android.os.SystemClock.elapsedRealtime(), data.size, isCodecConfig)
     if (engine != null) pacer.offer(data, presentationTimeUs, isCodecConfig)
   }
 

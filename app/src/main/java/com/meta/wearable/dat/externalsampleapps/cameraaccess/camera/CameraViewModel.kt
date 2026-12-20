@@ -583,7 +583,7 @@ class CameraViewModel(
     val fps = statsFrames * 1_000_000_000.0 / elapsed
     val mbps = statsBytes * 8 * 1000.0 / elapsed
     val text =
-        String.format(java.util.Locale.ROOT, "%d×%d · %.0f fps · %.1f Mbps", width, height, fps, mbps)
+        String.format(java.util.Locale.ROOT, "%d×%d · %.0f fps · %.3f Mbps", width, height, fps, mbps)
     _uiState.update { it.copy(inputStats = text) }
     statsWindowStartNs = now
     statsBytes = 0
@@ -608,7 +608,7 @@ class CameraViewModel(
     var lastReset = start
     var healthySince = start
     var resets = 0
-    val header = "Glasses Live Lab · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
+    val header = "Glasses Live Lab 1.8 · ${settings.mode} · ${settings.quality} ${settings.fps} fps\n" +
         "Buffer ${settings.smoothingMs} ms · audio ${settings.audioSource}\n" +
         if (decode) "Target ${settings.videoBitrateKbps} kbps · adaptive ${settings.adaptiveBitrate}" else "Passthrough"
     _uiState.update { it.copy(labReport = "", healthStatus = "Starting") }
@@ -622,7 +622,7 @@ class CameraViewModel(
         val fps = (count - pictures) * 1000 / (now - previous).coerceAtLeast(1)
         previous = now
         pictures = count
-        val age = now - health.lastInput
+        val age = (now - health.lastInput).coerceAtLeast(0)
         val status = when {
           !ui.isStreaming -> ui.streamStateText
           ui.liveState !is LiveState.Live -> ui.liveStatusText
@@ -638,12 +638,13 @@ class CameraViewModel(
           else -> "severe+"
         }
         val fresh = if (decode) "decoded" else "forwarded"
-        val source = if (age >= 1500) "stale" else ui.inputStats
+        val source = "${lastFrameWidth}×${lastFrameHeight} · ${health.sample(now)}"
         val output = if (now - health.lastOutput > 4000) "FPS stale" else ui.liveStatusText
         history.addFirst("${(now-start)/1000}s · $status\n" +
             "Input $source · age ${age}ms\n" +
-            "$fresh $fps fps · $output\n" +
+            "$fresh $fps fps · Output $output\n" +
             "Wi-Fi $signal · thermal $thermal\n" +
+            "${livePublisher.timing}\n" +
             "Queue ${livePublisher.queueDepth} · discarded ${livePublisher.dropped} · max gap ${health.longestGap}ms\n" +
             "Decoder faults ${health.faults.get()} · resets $resets · camera retries $recoveryAttempts")
         if (history.size > 60) history.removeLast()

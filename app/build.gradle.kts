@@ -33,8 +33,8 @@ android {
     applicationId = "com.glasseslive.hq.lab"
     minSdk = 31
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.7-lab"
+    versionCode = 8
+    versionName = "1.8-lab"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

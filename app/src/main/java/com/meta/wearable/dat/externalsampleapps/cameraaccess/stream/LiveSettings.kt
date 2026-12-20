@@ -39,14 +39,14 @@ data class LiveSettings(
     /** rtmp://, rtmps://, srt:// or rtsp:// URL, e.g. rtmp://192.168.1.50:1935/live/glasses */
     val url: String = "",
     val mode: LiveMode = LiveMode.COMPATIBLE,
-    val quality: LiveQuality = LiveQuality.MEDIUM,
+    val quality: LiveQuality = LiveQuality.HIGH,
     /** Glasses frame rate. The SDK accepts 2, 7, 15, 24 or 30. */
-    val fps: Int = 24,
+    val fps: Int = 30,
     /** Compatible mode only: H.264 bitrate. */
-    val videoBitrateKbps: Int = 6000,
+    val videoBitrateKbps: Int = 8000,
     val audioSource: LiveAudioSource = LiveAudioSource.GLASSES_STREAM,
     /** Smoothing buffer that evens out bursty frames from the glasses. 0 = off. */
-    val smoothingMs: Int = 1000,
+    val smoothingMs: Int = 500,
     /** Compatible mode only: lower the bitrate automatically on a congested network. */
     val adaptiveBitrate: Boolean = false,
     /** Reconnect automatically if the server connection drops. */
